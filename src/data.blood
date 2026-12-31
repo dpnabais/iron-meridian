@@ -1,0 +1,131 @@
+namespace iron
+
+/// ~ sea, H home, f farmland, j jungle, d desert, t town, m mine, a airfield, s missile site, C capital
+pub const SECTOR_MAP: [u8; 48] = b"~~jtdsm~~jmjfddtHfjsatdj~tjfamfC~~fjsjt~~~~mjf~~"
+
+@derive(Copy)
+pub struct WeaponDef {
+    pub dmg: i32
+    pub range: i32
+    pub ap: i32
+    pub mag: i32
+    /// Rounds in an automatic burst; 0 when it has none.
+    pub burst: i32
+    pub price: i32
+    /// Flat accuracy adjustment.
+    pub acc: i32
+}
+pub const NW: i32 = 8
+pub const WEAPONS: [WeaponDef; 8] = [
+    WeaponDef { dmg: 20, range: 9, ap: 6, mag: 12, burst: 0, price: 300, acc: 0 },
+    WeaponDef { dmg: 32, range: 10, ap: 8, mag: 6, burst: 0, price: 700, acc: 2 },
+    WeaponDef { dmg: 19, range: 11, ap: 7, mag: 30, burst: 4, price: 1200, acc: -2 },
+    WeaponDef { dmg: 48, range: 7, ap: 9, mag: 7, burst: 0, price: 1500, acc: 14 },
+    WeaponDef { dmg: 30, range: 17, ap: 9, mag: 30, burst: 3, price: 2800, acc: 4 },
+    WeaponDef { dmg: 34, range: 18, ap: 10, mag: 20, burst: 3, price: 4200, acc: 8 },
+    WeaponDef { dmg: 33, range: 16, ap: 11, mag: 60, burst: 6, price: 5200, acc: -4 },
+    WeaponDef { dmg: 58, range: 26, ap: 13, mag: 5, burst: 0, price: 6500, acc: 16 },
+]
+pub const WEAPON_NAMES: [str; 8] = [
+    "Marlin 9mm", "Ruger .44", "Kestrel SMG", "Breacher 12G", "AK-7 Rifle", "Volker G4", "Hammer LMG", "Longbow .338",
+]
+
+/// Fixed facts about a soldier for hire.
+@derive(Copy)
+pub struct MercDef {
+    pub hp: i32
+    pub agi: i32
+    pub mrk: i32
+    pub str_: i32
+    pub med: i32
+    pub lvl: i32
+    pub pay: i32
+    pub wpn: i32
+}
+pub const NM: i32 = 12
+pub const MERCS: [MercDef; 12] = [
+    MercDef { hp: 72, agi: 74, mrk: 68, str_: 70, med: 22, lvl: 2, pay: 140, wpn: 2 },
+    MercDef { hp: 66, agi: 82, mrk: 74, str_: 60, med: 30, lvl: 3, pay: 210, wpn: 2 },
+    MercDef { hp: 60, agi: 70, mrk: 56, str_: 55, med: 88, lvl: 2, pay: 170, wpn: 0 },
+    MercDef { hp: 88, agi: 58, mrk: 62, str_: 92, med: 10, lvl: 2, pay: 180, wpn: 3 },
+    MercDef { hp: 70, agi: 68, mrk: 90, str_: 64, med: 18, lvl: 4, pay: 380, wpn: 4 },
+    MercDef { hp: 58, agi: 90, mrk: 60, str_: 52, med: 25, lvl: 1, pay: 90, wpn: 1 },
+    MercDef { hp: 80, agi: 72, mrk: 80, str_: 84, med: 35, lvl: 5, pay: 520, wpn: 5 },
+    MercDef { hp: 64, agi: 66, mrk: 96, str_: 58, med: 20, lvl: 5, pay: 680, wpn: 7 },
+    MercDef { hp: 92, agi: 54, mrk: 70, str_: 96, med: 12, lvl: 4, pay: 480, wpn: 6 },
+    MercDef { hp: 55, agi: 62, mrk: 48, str_: 60, med: 40, lvl: 1, pay: 60, wpn: 0 },
+    MercDef { hp: 74, agi: 78, mrk: 78, str_: 66, med: 94, lvl: 5, pay: 590, wpn: 4 },
+    MercDef { hp: 78, agi: 88, mrk: 86, str_: 76, med: 28, lvl: 6, pay: 850, wpn: 5 },
+]
+pub const MERC_NAMES: [str; 12] = [
+    "Tomas Reyes", "Ingrid Falk", "Dr. Amara Osei", "Boris Dragunsky", "Yuki Tanabe", "Pip Calloway",
+    "Marcus Steele", "Sable Lindqvist", "Otto Brandt", "Gus Pettifer", "Leila Haddad", "The Heron",
+]
+pub const MERC_NICKS: [str; 12] = [
+    "Dusty", "Frost", "Doc", "Bear", "Needle", "Pip", "Steele", "Sable", "Anvil", "Gramps", "Mercy", "Heron",
+]
+pub const MERC_BIOS: [str; 12] = [
+    "Ex-border patrol. Steady under fire and never complains about the food.",
+    "Mountain infantry. Moves quickly, shoots straight, says very little.",
+    "Field surgeon who would rather patch holes than make them. Can do both.",
+    "Kicks doors down for a living. Knocking costs extra.",
+    "Competition shooter. Considers a chest hit to be a rounding error.",
+    "First contract. Fast on two feet and extremely eager to be useful.",
+    "Career sergeant. Has been shot at on six continents and kept a list.",
+    "Long-range specialist. Bring this one when the target is far away.",
+    "Carries a machine gun the way other people carry an umbrella.",
+    "Forty years in, two good knees between three operations. Bargain rate.",
+    "Combat medic with a rifle and a very low tolerance for dying.",
+    "Nobody has seen the file. The file has been seen reading itself.",
+]
+
+pub const SECTOR_NAMES: [str; 48] = [
+    "", "", "Fern Hollow", "Port Alma", "Dry Basin", "Redstone SAM", "Copper Ridge", "",
+    "", "Mistwood", "Alma Mine", "Vine Pass", "Long Acre", "The Kiln", "Salt Flats", "Eastmarch",
+    "Beachhead", "Tern Fields", "Old Growth", "Hilltop SAM", "Central Airstrip", "Meridia Town", "Glass Desert", "Thornwall",
+    "", "San Oriel", "Low Canopy", "Orchard Road", "South Airstrip", "Silver Pit", "Palace Farms", "The Citadel",
+    "", "", "Bayou Edge", "Rootmaze", "Mangrove SAM", "Black Fen", "Puerto Sol", "",
+    "", "", "", "Tin Shaft", "Heron Marsh", "Cape Verity", "", "",
+]
+
+pub fn sector_kind(s: i32) -> u8 { SECTOR_MAP[ix(s)] }
+pub fn sector_income(s: i32) -> i32 {
+    match sector_kind(s) {
+        'm' => 2000,
+        't' => 1100,
+        'a' => 600,
+        'f' => 400,
+        'C' => 2500,
+        'j' | 'd' => 150,
+        _ => 0,
+    }
+}
+pub fn kind_name(k: u8) -> str {
+    match k {
+        'H' => "Beachhead base",
+        'f' => "Farmland",
+        'j' => "Jungle",
+        'd' => "Desert",
+        't' => "Town",
+        'm' => "Mine",
+        'a' => "Airfield",
+        's' => "Missile site",
+        'C' => "Capital",
+        _ => "Open sea",
+    }
+}
+/// Grid label such as `B4`.
+pub fn grid_name(s: i32) -> str {
+    let out = ""
+    out.push(match s / 8 { 0 => "A", 1 => "B", 2 => "C", 3 => "D", 4 => "E", _ => "F" })
+    out.push("${s % 8 + 1}")
+    out
+}
+
+pub const GUN_NAMES: [str; 5] = ["Pulse Cannon", "Scatter Vulcan", "Lance Beam", "Rocket Rack", "Wave Emitter"]
+pub const GUN_PRICE: [i32; 5] = [0, 2500, 5000, 6000, 8000]
+/// Power drawn per shot, and frames between shots.
+pub const GUN_DRAIN: [i32; 5] = [6, 9, 8, 16, 14]
+pub const GUN_RATE: [i32; 5] = [7, 9, 5, 20, 12]
+pub const POD_NAMES: [str; 4] = ["No sidekicks", "Twin Miniguns", "Homing Darts", "Plasma Orbs"]
+pub const POD_PRICE: [i32; 4] = [0, 2000, 4500, 6500]

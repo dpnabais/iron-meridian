@@ -1,0 +1,1391 @@
+namespace iron
+
+/// Tactical map side.
+pub const N: i32 = 26
+
+@derive(Copy)
+pub struct Unit {
+    /// 0 mercs, 1 regime, 2 militia
+    pub team: i32
+    pub merc: i32
+    pub x: i32
+    pub y: i32
+    pub hp: i32
+    pub maxhp: i32
+    pub ap: i32
+    pub agi: i32
+    pub mrk: i32
+    pub med: i32
+    pub lvl: i32
+    pub wpn: i32
+    pub ammo: i32
+    pub gren: i32
+    pub kits: i32
+    pub armor: i32
+    pub crouch: bool
+    pub dir: i32
+    pub alive: bool
+    pub alert: bool
+    pub seen: bool
+    pub elite: bool
+    pub xp: i32
+    pub kills: i32
+    /// Sliding between tiles: frames left and where from.
+    mv: i32
+    fx: i32
+    fy: i32
+    hurt: i32
+    shots: i32
+}
+@derive(Copy)
+struct Tracer { xa: f32, ya: f32, xb: f32, yb: f32, t: i32, hit: bool }
+@derive(Copy)
+struct Lob { xa: i32, ya: i32, xb: i32, yb: i32, t: i32, by: i32 }
+@derive(Copy)
+struct Blast { x: i32, y: i32, t: i32 }
+struct Float { x: i32, y: i32, s: str, col: u32, t: i32 }
+
+pub struct Tac {
+    pub rng: Rng
+    pub snd: Vec<i32>
+    pub ground: Vec<i32>
+    pub obj: Vec<i32>
+    ohp: Vec<i32>
+    vis: Vec<bool>
+    /// Movement cost from the selected unit, 9999 when out of reach.
+    reach: Vec<i32>
+    prev: Vec<i32>
+    pub units: Vec<Unit>
+    pub sel: i32
+    pub turn: i32
+    pub round: i32
+    pub combat: bool
+    pub night: bool
+    pub defend: bool
+    quiet: i32
+    pub wait: i32
+    pub mover: i32
+    pub path: Vec<i32>
+    cur: i32
+    tries: i32
+    /// Last place the regime saw a merc, -1 when it has no idea.
+    kx: i32
+    ky: i32
+    pub aim: i32
+    pub zone: i32
+    pub burst: bool
+    /// 0 move and shoot, 1 grenade, 2 first aid
+    pub act: i32
+    camx: f32
+    camy: f32
+    tox: f32
+    toy: f32
+    tracers: Vec<Tracer>
+    lobs: Vec<Lob>
+    blasts: Vec<Blast>
+    floats: Vec<Float>
+    pub msg: str
+    msg_t: i32
+    banner: i32
+    /// 0 fighting, 1 won, 2 lost, 3 retreated
+    pub done: i32
+    pub done_t: i32
+    pub kind: u8
+    pub loot: Vec<i32>
+}
+
+pub fn Tac.new() -> Tac {
+    let n = ix(N * N)
+    Tac {
+        rng: Rng.new(1), snd: [], ground: Vec.filled<i32>(n, 0), obj: Vec.filled<i32>(n, 0), ohp: Vec.filled<i32>(n, 0),
+        vis: Vec.filled<bool>(n, false), reach: Vec.filled<i32>(n, 9999), prev: Vec.filled<i32>(n, -1), units: [], sel: -1,
+        turn: 0, round: 1, combat: false, night: false, defend: false, quiet: 0, wait: 0, mover: -1, path: [], cur: 0, tries: 0,
+        kx: -1, ky: -1, aim: 1, zone: 0, burst: false, act: 0, camx: 0.0, camy: 0.0, tox: 0.0, toy: 0.0,
+        tracers: [], lobs: [], blasts: [], floats: [], msg: "", msg_t: 0, banner: 0, done: 0, done_t: 0, kind: 'f', loot: [],
+    }
+}
+
+pub fn cell(x: i32, y: i32) -> u64 { ix(y * N + x) }
+pub fn on_map(x: i32, y: i32) -> bool { x >= 0 && y >= 0 && x < N && y < N }
+pub fn solid(o: i32) -> bool { o != O_NONE && o != O_DOOR && o != O_BUSH && o != O_RUBBLE }
+fn low_cover(o: i32) -> bool { o == O_CRATE || o == O_BAGS || o == O_BARREL || o == O_WINDOW }
+fn opaque(o: i32) -> bool { o == O_WALL || o == O_DOOR || o == O_ROCK }
+fn tough(o: i32) -> i32 { match o { 1 => 90, 2 => 30, 3 => 30, 4 => 60, 5 => 40, 6 => 45, 7 => 160, 8 => 10, 10 => 12, _ => 0 } }
+
+pub fn Tac.free(t: Tac, x: i32, y: i32) -> bool {
+    if !on_map(x, y) || solid(t.obj[cell(x, y)]) || t.ground[cell(x, y)] == G_WATER { return false }
+    t.at(x, y) < 0
+}
+/// The living unit on a tile, or -1.
+pub fn Tac.at(t: Tac, x: i32, y: i32) -> i32 {
+    for i in 0..t.units.len() {
+        let u = t.units[i]
+        if u.alive && u.x == x && u.y == y { return i.to_i32() }
+    }
+    -1
+}
+fn Tac.put(mut t: Tac, x: i32, y: i32, o: i32) {
+    if on_map(x, y) {
+        t.obj[cell(x, y)] = o
+        t.ohp[cell(x, y)] = tough(o)
+    }
+}
+fn Tac.house(mut t: Tac, x: i32, y: i32, w: i32, h: i32, floor: i32) {
+    // dry land and a clear path all round
+    for j in y - 1..y + h + 1 {
+        for i in x - 1..x + w + 1 {
+            if on_map(i, j) {
+                if t.ground[cell(i, j)] == G_WATER { t.ground[cell(i, j)] = G_DIRT }
+                if solid(t.obj[cell(i, j)]) { t.put(i, j, O_NONE) }
+            }
+        }
+    }
+    for j in y..y + h {
+        for i in x..x + w {
+            if on_map(i, j) {
+                let edge = i == x || j == y || i == x + w - 1 || j == y + h - 1
+                let corner = (i == x || i == x + w - 1) && (j == y || j == y + h - 1)
+                t.ground[cell(i, j)] = floor
+                t.put(i, j, if edge { if !corner && t.rng.chance(28) { O_WINDOW } else { O_WALL } } else if t.rng.chance(10) { O_CRATE } else { O_NONE })
+            }
+        }
+    }
+    let mx = x + w / 2
+    let my = y + h / 2
+    t.put(mx, y + h - 1, O_DOOR)
+    t.put(x + w - 1, my, O_DOOR)
+    if t.rng.chance(60) { t.put(mx, y, O_DOOR) }
+    if t.rng.chance(60) { t.put(x, my, O_DOOR) }
+    // doorways stay clear on both sides
+    t.put(mx, y + h - 2, O_NONE)
+    t.put(x + w - 2, my, O_NONE)
+    t.put(mx, y + 1, O_NONE)
+    t.put(x + 1, my, O_NONE)
+}
+
+/// Builds terrain for a kind of sector.
+pub fn Tac.build(mut t: Tac, kind: u8, seed: u32) {
+    t.kind = kind
+    t.rng = Rng.new(seed)
+    let base: i32 = if kind == 'd' || kind == 'm' { G_SAND } else { G_GRASS }
+    let trees: i32 = match kind { 'j' => 15, 'f' => 5, 'H' => 5, 't' => 4, 'd' => 1, 'm' => 1, _ => 3 }
+    let rocks: i32 = match kind { 'd' => 6, 'm' => 7, 'j' => 1, _ => 1 }
+    let bush: i32 = match kind { 'j' => 9, 'd' => 2, 'm' => 1, _ => 4 }
+    for y in 0..N {
+        for x in 0..N {
+            let q = noise(x.to_f32() / 5.0, y.to_f32() / 5.0, 0, seed)
+            let g = if q > 0.66 { G_DIRT } else { base }
+            if (kind == 'j' || kind == 'H' || kind == 'f') && q < 0.17 { g = G_WATER }
+            t.ground[cell(x, y)] = g
+            t.put(x, y, O_NONE)
+            if g != G_WATER {
+                let roll = t.rng.below(100)
+                if roll < trees { t.put(x, y, O_TREE) } else if roll < trees + rocks { t.put(x, y, O_ROCK) } else if roll < trees + rocks + bush { t.put(x, y, O_BUSH) } else if roll == 99 { t.put(x, y, O_CRATE) }
+            }
+        }
+    }
+    if kind == 'a' || kind == 't' || kind == 'C' {
+        // a road or runway across the middle
+        for y in 0..N {
+            for x in 11i32..15 {
+                t.ground[cell(x, y)] = G_ROAD
+                t.put(x, y, O_NONE)
+            }
+        }
+    }
+    if kind == 't' {
+        for p in [203i32, 1703, 410, 1910, 318, 1718] { t.house(p / 100, p % 100, 6, 6, G_FLOOR) }
+    } else if kind == 'C' {
+        t.house(6, 6, 14, 12, G_FLOOR)
+        for y in 9i32..15 { t.put(10, y, if y == 11 || y == 12 { O_DOOR } else { O_WALL }) }
+        for y in 9i32..15 { t.put(15, y, if y == 12 || y == 13 { O_DOOR } else { O_WALL }) }
+        for x in 3i32..23 {
+            if x % 5 != 0 {
+                t.put(x, 3, O_BAGS)
+                t.put(x, 21, O_BAGS)
+            }
+        }
+    } else if kind == 'a' {
+        t.house(3, 4, 7, 7, G_METAL)
+        t.house(17, 13, 7, 8, G_METAL)
+        for k in 0i32..4 { t.put(17 + k, 7, O_BARREL) }
+    } else if kind == 's' {
+        t.house(10, 10, 7, 6, G_METAL)
+        for k in 0i32..12 {
+            if k % 4 != 1 {
+                t.put(7 + k, 7, O_BAGS)
+                t.put(7 + k, 18, O_BAGS)
+                t.put(6, 8 + k * 9 / 12, O_BAGS)
+                t.put(20, 8 + k * 9 / 12, O_BAGS)
+            }
+        }
+        for k in 0i32..3 { t.put(18, 9 + k * 2, O_BARREL) }
+    } else if kind == 'm' {
+        t.house(4, 14, 7, 6, G_METAL)
+        t.house(15, 5, 6, 6, G_FLOOR)
+        for k in 0i32..5 { t.put(13 + k, 16, if k % 2 == 0 { O_CRATE } else { O_BARREL }) }
+    } else if kind == 'f' || kind == 'H' {
+        t.house(4, 5, 6, 6, G_FLOOR)
+        t.house(15, 14, 7, 6, G_FLOOR)
+    } else if kind == 'j' { t.house(10, 10, 5, 5, G_FLOOR) } else { t.house(9, 9, 6, 5, G_FLOOR) }
+    for _ in 0..7 {
+        let x = 4 + t.rng.below(16)
+        let y = 4 + t.rng.below(17)
+        for k in 0i32..3 {
+            if t.obj[cell(x + k, y)] == O_NONE && t.ground[cell(x + k, y)] != G_FLOOR && t.ground[cell(x + k, y)] != G_WATER { t.put(x + k, y, O_BAGS) }
+        }
+    }
+}
+
+/// Spreads outward from (x, y); fills `reach` and `prev`. Units block unless `ghost`.
+fn Tac.flood(mut t: Tac, x: i32, y: i32, ghost: bool, slow: bool) {
+    for i in 0..t.reach.len() {
+        t.reach[i] = 9999
+        t.prev[i] = -1
+    }
+    let taken = Vec.filled<bool>(ix(N * N), false)
+    if !ghost {
+        for u in t.units { if u.alive && (u.team != 1 || u.seen || t.turn != 0) { taken[cell(u.x, u.y)] = true } }
+    }
+    let q: Vec<i32> = [y * N + x]
+    t.reach[cell(x, y)] = 0
+    let h: u64 = 0
+    while h < q.len() {
+        let c = q[h]
+        h += 1
+        let cx = c % N
+        let cy = c / N
+        let d = t.reach[ix(c)]
+        for k in 0i32..8 {
+            let nx = cx + DIRX[ix(k)]
+            let ny = cy + DIRY[ix(k)]
+            if on_map(nx, ny) && !solid(t.obj[cell(nx, ny)]) && t.ground[cell(nx, ny)] != G_WATER && !taken[cell(nx, ny)] {
+                let diag = k % 2 == 1
+                let clear = !diag || (!solid(t.obj[cell(cx, ny)]) && !solid(t.obj[cell(nx, cy)]))
+                if clear {
+                    let w = d + step_cost(diag, t.obj[cell(nx, ny)], slow)
+                    if w < t.reach[cell(nx, ny)] {
+                        t.reach[cell(nx, ny)] = w
+                        t.prev[cell(nx, ny)] = c
+                        q.push(ny * N + nx)
+                    }
+                }
+            }
+        }
+    }
+}
+pub fn step_cost(diag: bool, o: i32, slow: bool) -> i32 {
+    let w: i32 = if diag { 3 } else { 2 }
+    if o == O_BUSH || o == O_RUBBLE { w += 1 }
+    if slow { w += 1 }
+    w
+}
+/// The route found by the last flood, nearest step last.
+fn Tac.route(t: Tac, x: i32, y: i32) -> Vec<i32> {
+    let v: Vec<i32> = []
+    let c = y * N + x
+    if t.reach[ix(c)] >= 9999 { return v }
+    while t.prev[ix(c)] >= 0 {
+        v.push(c)
+        c = t.prev[ix(c)]
+    }
+    v
+}
+
+/// -1 when blocked, otherwise the accuracy lost to foliage on the way.
+pub fn Tac.los(t: Tac, xa: i32, ya: i32, xb: i32, yb: i32) -> i32 {
+    let n = imax(iabs(xb - xa), iabs(yb - ya)) * 2
+    let pen: i32 = 0
+    let last: i32 = -1
+    for i in 1..n {
+        // round half up in both directions so that sight is mutual
+        let x = (xa * n * 2 + (xb - xa) * i * 2 + n) / (2 * n)
+        let y = (ya * n * 2 + (yb - ya) * i * 2 + n) / (2 * n)
+        let k = y * N + x
+        if k != last && !(x == xa && y == ya) && !(x == xb && y == yb) {
+            let o = t.obj[ix(k)]
+            if opaque(o) { return -1 }
+            if o == O_TREE { pen += 22 }
+            if o == O_BUSH { pen += 6 }
+            last = k
+        }
+    }
+    if pen > 60 { -1 } else { pen }
+}
+pub fn dist(xa: i32, ya: i32, xb: i32, yb: i32) -> i32 {
+    let dx = iabs(xa - xb)
+    let dy = iabs(ya - yb)
+    imax(dx, dy) + imin(dx, dy) * 2 / 5
+}
+pub fn Tac.sight(t: Tac, target: Unit) -> i32 {
+    let s: i32 = if t.night { 9 } else { 15 }
+    if target.crouch { s -= 2 }
+    if t.obj[cell(target.x, target.y)] == O_BUSH { s -= if target.crouch { 6 } else { 3 } }
+    imax(s, 2)
+}
+pub fn Tac.sees(t: Tac, a: Unit, b: Unit) -> bool { dist(a.x, a.y, b.x, b.y) <= t.sight(b) && t.los(a.x, a.y, b.x, b.y) >= 0 }
+
+/// Protection a target gets from low objects beside it, on the shooter's side.
+pub fn Tac.cover(t: Tac, sx: i32, sy: i32, x: i32, y: i32, crouch: bool) -> i32 {
+    let dx = sgn(sx - x)
+    let dy = sgn(sy - y)
+    if iabs(sx - x) > iabs(sy - y) * 2 { dy = 0 }
+    if iabs(sy - y) > iabs(sx - x) * 2 { dx = 0 }
+    if dist(sx, sy, x, y) <= 1 { return 0 }
+    let o: i32 = if on_map(x + dx, y + dy) { t.obj[cell(x + dx, y + dy)] } else { 0 }
+    let best: i32 = 0
+    if low_cover(o) { best = if crouch { 42 } else { 22 } }
+    if o == O_TREE || o == O_ROCK || o == O_WALL { best = 26 }
+    if dx != 0 && dy != 0 {
+        for p in [t.obj[cell(x + dx, y)], t.obj[cell(x, y + dy)]] {
+            if low_cover(p) || solid(p) { best = imax(best, if crouch { 28 } else { 14 }) }
+        }
+    }
+    best
+}
+/// Percent chance that one round finds its mark.
+pub fn Tac.chance(t: Tac, a: Unit, b: Unit, aim: i32, zone: i32, burst: bool) -> i32 {
+    let block = t.los(a.x, a.y, b.x, b.y)
+    if block < 0 { return 0 }
+    let w = WEAPONS[ix(a.wpn)]
+    let d = dist(a.x, a.y, b.x, b.y)
+    let c = a.mrk * 8 / 10 + a.lvl * 2 + w.acc + aim * 9 + 8
+    let near = w.range / 2
+    if d > near { c -= (d - near) * 44 / imax(near, 1) }
+    if w.range > 20 && d < 5 { c -= 24 }
+    if d <= 2 { c += 14 }
+    c -= block
+    c -= t.cover(a.x, a.y, b.x, b.y, b.crouch)
+    if b.crouch { c -= 7 }
+    if a.crouch { c += 7 }
+    if t.night { c -= imax(0, d - 5) * 2 }
+    if zone == 1 { c -= 22 }
+    if zone == 2 { c -= 4 }
+    if burst { c -= 13 }
+    if a.hp * 2 < a.maxhp { c -= 8 }
+    iclamp(c, 2, 96)
+}
+pub fn shot_ap(u: Unit, aim: i32, burst: bool) -> i32 { WEAPONS[ix(u.wpn)].ap + aim * 2 + if burst { 3 } else { 0 } }
+pub fn max_ap(u: Unit) -> i32 { imax(14 + u.agi / 8 + u.lvl - if u.hp * 2 < u.maxhp { 4 } else { 0 }, 8) }
+
+fn face(dx: i32, dy: i32) -> i32 {
+    let sx = if iabs(dx) * 2 < iabs(dy) { 0 } else { sgn(dx) }
+    let sy = if iabs(dy) * 2 < iabs(dx) { 0 } else { sgn(dy) }
+    for k in 0i32..8 { if DIRX[ix(k)] == sx && DIRY[ix(k)] == sy { return k } }
+    0
+}
+fn Tac.pop(mut t: Tac, x: i32, y: i32, s: str, col: u32) {
+    let off: i32 = 0
+    for f in t.floats { if f.x == x && f.y == y { off -= 9 } }
+    t.floats.push(Float { x, y, s: s.clone(), col, t: off })
+}
+pub fn Tac.tell(mut t: Tac, s: str) {
+    t.msg = s.clone()
+    t.msg_t = 200
+}
+pub fn hostile(a: i32, b: i32) -> bool { (a == 1) != (b == 1) }
+
+/// Recomputes what the player's side can see. Returns how many foes came into view.
+pub fn Tac.look(mut t: Tac) -> i32 {
+    for i in 0..t.vis.len() { t.vis[i] = false }
+    let r: i32 = if t.night { 9 } else { 15 }
+    for n in 0..t.units.len() {
+        let u = t.units[n]
+        if u.alive && u.team != 1 {
+            for y in imax(0, u.y - r)..imin(N, u.y + r + 1) {
+                for x in imax(0, u.x - r)..imin(N, u.x + r + 1) {
+                    if !t.vis[cell(x, y)] && dist(u.x, u.y, x, y) <= r && t.los(u.x, u.y, x, y) >= 0 { t.vis[cell(x, y)] = true }
+                }
+            }
+        }
+    }
+    let fresh: i32 = 0
+    for n in 0..t.units.len() {
+        if t.units[n].alive && t.units[n].team == 1 {
+            let was = t.units[n].seen
+            let now = false
+            for u in t.units { if u.alive && u.team != 1 && t.sees(u, t.units[n]) { now = true } }
+            t.units[n].seen = now
+            if now && !was { fresh += 1 }
+        }
+    }
+    fresh
+}
+/// Regime soldiers who can see one of ours raise the alarm.
+fn Tac.spot(mut t: Tac) -> bool {
+    let any = false
+    for n in 0..t.units.len() {
+        let e = t.units[n]
+        if e.alive && e.team == 1 {
+            for m in 0..t.units.len() {
+                let u = t.units[m]
+                if u.alive && u.team != 1 && t.sees(e, u) {
+                    any = true
+                    t.kx = u.x
+                    t.ky = u.y
+                    t.units[n].alert = true
+                }
+            }
+        }
+    }
+    if any {
+        for n in 0..t.units.len() {
+            if t.units[n].team == 1 && t.units[n].alive && dist(t.units[n].x, t.units[n].y, t.kx, t.ky) < 16 { t.units[n].alert = true }
+        }
+    }
+    any
+}
+fn Tac.noise_at(mut t: Tac, x: i32, y: i32, r: i32) {
+    for n in 0..t.units.len() {
+        if t.units[n].team == 1 && t.units[n].alive && dist(t.units[n].x, t.units[n].y, x, y) <= r {
+            t.units[n].alert = true
+            if t.kx < 0 {
+                t.kx = x
+                t.ky = y
+            }
+        }
+    }
+}
+fn Tac.begin_combat(mut t: Tac) {
+    if t.combat { return }
+    t.combat = true
+    t.quiet = 0
+    t.path = []
+    t.mover = -1
+    t.turn = 0
+    t.round = 1
+    for n in 0..t.units.len() { t.units[n].ap = max_ap(t.units[n]) }
+    t.banner = 70
+    t.snd.push(SFX_ALARM)
+    t.tell("Contact! You have the initiative.")
+    t.replan()
+    // frame both sides
+    if t.sel >= 0 {
+        let a = t.units[ix(t.sel)]
+        let near: i32 = 99
+        for u in t.units {
+            if u.alive && u.seen && u.team == 1 && dist(a.x, a.y, u.x, u.y) < near {
+                near = dist(a.x, a.y, u.x, u.y)
+                t.tox = ((a.x - a.y + u.x - u.y) * 8).to_f32()
+                t.toy = ((a.x + a.y + u.x + u.y) * 4).to_f32()
+            }
+        }
+    }
+}
+/// Refreshes the movement map of the selected unit.
+pub fn Tac.replan(mut t: Tac) {
+    if t.sel < 0 || !t.units[ix(t.sel)].alive { t.next_merc() }
+    if t.sel < 0 { return }
+    let u = t.units[ix(t.sel)]
+    t.flood(u.x, u.y, false, u.crouch)
+}
+pub fn Tac.next_merc(mut t: Tac) {
+    let n = t.units.len().to_i32()
+    for k in 1..n + 1 {
+        let i = (imax(t.sel, 0) + k) % n
+        if t.units[ix(i)].alive && t.units[ix(i)].team == 0 {
+            t.select(i)
+            return
+        }
+    }
+    t.sel = -1
+}
+pub fn Tac.select(mut t: Tac, i: i32) {
+    t.sel = i
+    t.act = 0
+    let u = t.units[ix(i)]
+    if WEAPONS[ix(u.wpn)].burst == 0 { t.burst = false }
+    t.focus(u.x, u.y)
+    t.flood(u.x, u.y, false, u.crouch)
+}
+fn Tac.focus(mut t: Tac, x: i32, y: i32) {
+    t.tox = ((x - y) * 16).to_f32()
+    t.toy = ((x + y) * 8).to_f32()
+}
+
+/// Places both sides. `side` is the edge attackers arrive from: 0 west, 1 east, 2 north, 3 south.
+pub fn Tac.deploy(mut t: Tac, squad: Vec<Unit>, foes: i32, militia: i32, hard: i32, side: i32, defend: bool, night: bool) {
+    t.units = []
+    t.sel = -1
+    t.turn = 0
+    t.round = 1
+    t.combat = false
+    t.night = night
+    t.defend = defend
+    t.wait = 0
+    t.mover = -1
+    t.path = []
+    t.kx = -1
+    t.ky = -1
+    t.aim = 1
+    t.zone = 0
+    t.burst = false
+    t.act = 0
+    t.tracers = []
+    t.lobs = []
+    t.blasts = []
+    t.floats = []
+    t.loot = []
+    t.done = 0
+    t.done_t = 0
+    t.banner = 0
+    // the connected ground everyone must stand on
+    let best: i32 = -1
+    let size: i32 = 0
+    for p in [13 * N + 13, 2 * N + 2, 2 * N + 23, 23 * N + 2, 23 * N + 23, 13 * N + 2, 13 * N + 23, 2 * N + 13, 23 * N + 13] {
+        if t.free(p % N, p / N) {
+            t.flood(p % N, p / N, true, false)
+            let n: i32 = 0
+            for r in t.reach { if r < 9999 { n += 1 } }
+            if n > size {
+                size = n
+                best = p
+            }
+        }
+    }
+    if best < 0 { best = 13 * N + 13 }
+    t.flood(best % N, best / N, true, false)
+    let ok: Vec<bool> = []
+    for r in t.reach { ok.push(r < 9999) }
+    for s in squad {
+        let u = s
+        t.place(mut u, ok, defend, side)
+        u.dir = if defend { side_dir(side) } else { (side_dir(side) + 4) % 8 }
+        t.units.push(u)
+    }
+    for i in 0..imin(militia, 6) {
+        let u = soldier(2, 52 + t.rng.below(15), 1, if i % 3 == 0 { 4 } else { 2 }, 0, mut t.rng)
+        t.place(mut u, ok, defend, side)
+        t.units.push(u)
+    }
+    for i in 0..foes {
+        let elite = t.rng.chance(imax(hard * 5 - 12, 0))
+        let top = iclamp(1 + hard / 2, 1, 6)
+        let w = imin(t.rng.below(top + 1) + if elite { 2 } else { 0 }, 7)
+        let u = soldier(1, 42 + hard * 2 + t.rng.below(14) + if elite { 14 } else { 0 }, 1 + hard / 3 + if elite { 2 } else { 0 }, w, if elite { 2 } else if hard > 5 { 1 } else { 0 }, mut t.rng)
+        u.elite = elite
+        u.gren = if t.rng.chance(10 + hard * 4) { 1 } else { 0 }
+        if defend { t.place(mut u, ok, false, side) } else { t.place(mut u, ok, true, side) }
+        u.dir = t.rng.below(8)
+        u.alert = defend
+        if i == 0 && !defend && t.rng.chance(50) { u.crouch = true }
+        t.units.push(u)
+    }
+    for n in 0..t.units.len() { t.units[n].ap = max_ap(t.units[n]) }
+    t.next_merc()
+    t.camx = t.tox
+    t.camy = t.toy
+    let _ = t.look()
+    if defend {
+        t.combat = true
+        t.kx = 13
+        t.ky = 13
+        t.banner = 70
+        t.tell("They are coming. Hold the sector!")
+    } else if t.spot() { t.begin_combat() } else { t.tell("No contact yet: your team moves freely.") }
+    t.replan()
+}
+fn side_dir(side: i32) -> i32 { match side { 0 => 4, 1 => 0, 2 => 6, _ => 2 } }
+fn soldier(team: i32, mrk: i32, lvl: i32, wpn: i32, armor: i32, mut r: Rng) -> Unit {
+    let hp = 46 + r.below(18) + lvl * 4
+    Unit {
+        team, merc: -1, x: 0, y: 0, hp, maxhp: hp, ap: 20, agi: 50 + r.below(25) + lvl * 2, mrk, med: 0, lvl, wpn,
+        ammo: WEAPONS[ix(wpn)].mag, gren: 0, kits: 0, armor, crouch: false, dir: 0, alive: true, alert: false, seen: false, elite: false,
+        xp: 0, kills: 0, mv: 0, fx: 0, fy: 0, hurt: 0, shots: 0,
+    }
+}
+/// A merc as a tactical unit.
+pub fn enlist(i: i32, m: Merc) -> Unit {
+    Unit {
+        team: 0, merc: i, x: 0, y: 0, hp: m.hp, maxhp: m.maxhp, ap: 20, agi: m.agi, mrk: m.mrk, med: m.med, lvl: m.lvl, wpn: m.wpn,
+        ammo: WEAPONS[ix(m.wpn)].mag, gren: m.gren, kits: m.kits, armor: m.armor, crouch: false, dir: 0, alive: true, alert: true, seen: true,
+        elite: false, xp: 0, kills: 0, mv: 0, fx: 0, fy: 0, hurt: 0, shots: 0,
+    }
+}
+/// Finds a standing spot: near the middle, or on an edge strip.
+fn Tac.place(mut t: Tac, mut u: Unit, ok: Vec<bool>, middle: bool, side: i32) {
+    for n in 0i32..600 {
+        let x = t.rng.below(N)
+        let y = t.rng.below(N)
+        let deep = n / 40
+        let fits = if middle {
+            // keep defenders away from the attackers' edge
+            let edge = match side { 0 => x, 1 => N - 1 - x, 2 => y, _ => N - 1 - y }
+            edge > 11 - deep / 3 && x > 1 && y > 1 && x < N - 2 && y < N - 2
+        } else {
+            let edge = match side { 0 => x, 1 => N - 1 - x, 2 => y, _ => N - 1 - y }
+            let along = if side < 2 { y } else { x }
+            edge < 3 + deep && iabs(along - 13) < 5 + deep
+        }
+        if fits && ok[cell(x, y)] && t.free(x, y) {
+            u.x = x
+            u.y = y
+            return
+        }
+    }
+    for y in 0..N {
+        for x in 0..N {
+            if ok[cell(x, y)] && t.free(x, y) {
+                u.x = x
+                u.y = y
+                return
+            }
+        }
+    }
+}
+
+/// Damage below zero that nobody survives.
+pub const BLEED_OUT: i32 = -20
+fn Tac.kill(mut t: Tac, v: u64, by: i32) {
+    t.units[v].alive = false
+    // a merc who is only just down can be carried out if the battle is won
+    let down = t.units[v].team == 0 && t.units[v].hp > BLEED_OUT
+    if !down { t.units[v].hp = if t.units[v].team == 0 { BLEED_OUT } else { 0 } }
+    t.units[v].mv = 0
+    let x = t.units[v].x
+    let y = t.units[v].y
+    t.pop(x, y, if down { "DOWN" } else { "KILLED" }, 0xff4030)
+    if by >= 0 {
+        t.units[ix(by)].kills += 1
+        t.units[ix(by)].xp += 22 + t.units[v].lvl * 5
+    }
+    if t.units[v].team == 1 && t.rng.chance(34) { t.loot.push(t.units[v].wpn) }
+    if t.units[v].team == 0 {
+        let name = MERC_NICKS[ix(t.units[v].merc)]
+        t.tell(if down { "$name is down! Win the battle to save them." } else { "$name is dead." })
+    }
+    if t.mover == v.to_i32() {
+        t.path = []
+        t.mover = -1
+    }
+}
+fn Tac.wound(mut t: Tac, v: u64, dmg: i32, by: i32) {
+    if !t.units[v].alive { return }
+    t.units[v].hp -= dmg
+    t.units[v].hurt = 12
+    t.units[v].alert = true
+    t.pop(t.units[v].x, t.units[v].y, "-$dmg", 0xff8060)
+    t.snd.push(SFX_HURT)
+    if t.units[v].hp <= 0 { t.kill(v, by) }
+}
+fn Tac.chip(mut t: Tac, x: i32, y: i32, dmg: i32, by: i32) {
+    if !on_map(x, y) { return }
+    let k = cell(x, y)
+    let o = t.obj[k]
+    if o == O_NONE || o == O_RUBBLE { return }
+    t.ohp[k] -= dmg
+    if t.ohp[k] <= 0 {
+        t.obj[k] = if o == O_BUSH { O_NONE } else { O_RUBBLE }
+        if o == O_BARREL { t.lobs.push(Lob { xa: x, ya: y, xb: x, yb: y, t: 3, by }) }
+    }
+}
+
+/// Fires at a unit. Returns false if the shot is not possible.
+pub fn Tac.shoot(mut t: Tac, a: u64, b: u64, aim: i32, zone: i32, auto: bool, react: bool) -> bool {
+    let s = t.units[a]
+    let v = t.units[b]
+    let w = WEAPONS[ix(s.wpn)]
+    let burst = auto && w.burst > 0
+    let cost = shot_ap(s, aim, burst)
+    if s.ap < cost || s.ammo <= 0 || !v.alive || t.los(s.x, s.y, v.x, v.y) < 0 { return false }
+    let pct = t.chance(s, v, aim, zone, burst)
+    t.units[a].ap -= cost
+    t.units[a].dir = face(v.x - s.x, v.y - s.y)
+    t.units[a].shots += 1
+    let n: i32 = if burst { imin(w.burst, s.ammo) } else { 1 }
+    t.units[a].ammo -= n
+    let hits: i32 = 0
+    for i in 0..n {
+        let ok = t.rng.chance(imax(pct - i * 3, 2))
+        let tx = v.x.to_f32()
+        let ty = v.y.to_f32()
+        if !ok {
+            let over = 1.0 + t.rng.unit() * 2.0
+            let d = dist(s.x, s.y, v.x, v.y).to_f32().max(1.0)
+            tx += (v.x - s.x).to_f32() / d * over + t.rng.spread(1.2)
+            ty += (v.y - s.y).to_f32() / d * over + t.rng.spread(1.2)
+        }
+        t.tracers.push(Tracer { xa: s.x.to_f32(), ya: s.y.to_f32(), xb: tx, yb: ty, t: 0 - i * 4, hit: ok })
+        if ok && t.units[b].alive {
+            hits += 1
+            let d = w.dmg * (70 + t.rng.below(61)) / 100
+            if zone == 1 { d = d * 19 / 10 }
+            if zone == 2 {
+                d = d * 7 / 10
+                t.units[b].ap = imax(t.units[b].ap - 6, 0)
+            }
+            if s.wpn == 3 { d -= dist(s.x, s.y, v.x, v.y) * 4 }
+            d -= v.armor * 6
+            t.wound(b, imax(d, 3), a.to_i32())
+        } else if !ok {
+            // strays chew up whatever stands around the target
+            let mx = v.x + sgn(s.x - v.x)
+            let my = v.y + sgn(s.y - v.y)
+            if t.rng.chance(45) { t.chip(mx, my, w.dmg, a.to_i32()) } else { t.chip(tx.round().to_i32(), ty.round().to_i32(), w.dmg, a.to_i32()) }
+        }
+    }
+    t.units[a].xp += 2 + hits * 4
+    if hits == 0 { t.pop(v.x, v.y, "MISS", 0xc0c8d0) }
+    if react { t.pop(s.x, s.y, "INTERRUPT", 0xffe060) }
+    t.snd.push(SFX_RIFLE)
+    if n > 1 { t.snd.push(SFX_RIFLE) }
+    t.wait = 24 + n * 4
+    t.noise_at(s.x, s.y, 18)
+    if !t.combat { t.begin_combat() }
+    let _ = t.look()
+    true
+}
+pub fn Tac.reload(mut t: Tac, a: u64) -> bool {
+    let m = WEAPONS[ix(t.units[a].wpn)].mag
+    if t.units[a].ammo >= m || (t.combat && t.units[a].ap < 6) { return false }
+    if t.combat { t.units[a].ap -= 6 }
+    t.units[a].ammo = m
+    t.snd.push(SFX_RELOAD)
+    t.pop(t.units[a].x, t.units[a].y, "RELOAD", 0xa0d0ff)
+    t.wait = 10
+    true
+}
+pub const GRENADE_AP: i32 = 9
+pub const GRENADE_RANGE: i32 = 9
+pub fn Tac.throw(mut t: Tac, a: u64, x: i32, y: i32) -> bool {
+    let u = t.units[a]
+    if u.gren <= 0 || u.ap < GRENADE_AP || !on_map(x, y) || dist(u.x, u.y, x, y) > GRENADE_RANGE || t.los(u.x, u.y, x, y) < 0 { return false }
+    t.units[a].gren -= 1
+    t.units[a].ap -= GRENADE_AP
+    t.units[a].dir = face(x - u.x, y - u.y)
+    let bx = x
+    let by = y
+    if !t.rng.chance(55 + u.mrk / 3) {
+        bx = iclamp(x + t.rng.range(-1, 1), 0, N - 1)
+        by = iclamp(y + t.rng.range(-1, 1), 0, N - 1)
+    }
+    t.lobs.push(Lob { xa: u.x, ya: u.y, xb: bx, yb: by, t: 26, by: a.to_i32() })
+    t.snd.push(SFX_STEP)
+    t.wait = 60
+    if !t.combat { t.begin_combat() }
+    true
+}
+fn Tac.explode(mut t: Tac, l: Lob) {
+    t.blasts.push(Blast { x: l.xb, y: l.yb, t: 0 })
+    t.snd.push(SFX_BIGBOOM)
+    t.noise_at(l.xb, l.yb, 20)
+    for y in l.yb - 2..l.yb + 3 {
+        for x in l.xb - 2..l.xb + 3 {
+            let d = dist(x, y, l.xb, l.yb)
+            if on_map(x, y) && d <= 2 { t.chip(x, y, 95 - d * 35, l.by) }
+        }
+    }
+    for n in 0..t.units.len() {
+        let u = t.units[n]
+        let d = dist(u.x, u.y, l.xb, l.yb)
+        if u.alive && d <= 2 { t.wound(n, imax(52 - d * 15 + t.rng.range(-6, 6) - u.armor * 6, 4), l.by) }
+    }
+    t.wait = imax(t.wait, 26)
+    let _ = t.look()
+    t.replan()
+}
+pub const HEAL_AP: i32 = 10
+pub fn Tac.heal(mut t: Tac, a: u64, b: u64) -> bool {
+    let u = t.units[a]
+    let v = t.units[b]
+    if u.kits <= 0 || (t.combat && u.ap < HEAL_AP) || !v.alive || hostile(u.team, v.team) || v.hp >= v.maxhp || dist(u.x, u.y, v.x, v.y) > 1 { return false }
+    let n = imin(12 + u.med / 3, v.maxhp - v.hp)
+    if t.combat { t.units[a].ap -= HEAL_AP }
+    t.units[a].kits -= 1
+    t.units[a].xp += 8
+    t.units[b].hp += n
+    t.pop(v.x, v.y, "+$n", 0x80ff90)
+    t.snd.push(SFX_POWER)
+    t.wait = 16
+    true
+}
+pub fn Tac.stance(mut t: Tac, a: u64) {
+    if t.combat {
+        if t.units[a].ap < 2 { return }
+        t.units[a].ap -= 2
+    }
+    t.units[a].crouch = !t.units[a].crouch
+    t.snd.push(SFX_STEP)
+    let _ = t.look()
+    t.replan()
+}
+/// Orders the selected unit to a tile.
+pub fn Tac.go(mut t: Tac, x: i32, y: i32) -> bool {
+    if t.sel < 0 { return false }
+    let c = t.reach[cell(x, y)]
+    if c == 0 || c >= 9999 || (t.combat && c > t.units[ix(t.sel)].ap) { return false }
+    t.path = t.route(x, y)
+    t.mover = t.sel
+    true
+}
+
+/// Anyone with action points left may fire on an enemy crossing their view.
+fn Tac.interrupts(mut t: Tac, v: u64) {
+    if !t.combat { return }
+    for n in 0..t.units.len() {
+        let o = t.units[n]
+        if !t.units[v].alive { return }
+        if o.alive && hostile(o.team, t.units[v].team) && o.ammo > 0 && o.ap >= shot_ap(o, 0, false) && t.sees(o, t.units[v]) {
+            let u = t.units[v]
+            if dist(o.x, o.y, u.x, u.y) <= WEAPONS[ix(o.wpn)].range && t.chance(o, u, 0, 0, false) >= 25 && t.rng.chance(16 + o.lvl * 5) {
+                let _ = t.shoot(n, v, 0, 0, false, true)
+                return
+            }
+        }
+    }
+}
+fn Tac.advance(mut t: Tac) {
+    let m = ix(t.mover)
+    let last = t.path.len() - 1
+    let c = t.path[last]
+    t.path.truncate(last)
+    let u = t.units[m]
+    let x = c % N
+    let y = c / N
+    let cost = step_cost(x != u.x && y != u.y, t.obj[cell(x, y)], u.crouch)
+    if !t.free(x, y) || (t.combat && u.ap < cost) {
+        t.path = []
+        t.mover = -1
+        t.replan()
+        return
+    }
+    u.dir = face(x - u.x, y - u.y)
+    u.fx = u.x
+    u.fy = u.y
+    u.x = x
+    u.y = y
+    u.mv = if u.team == 1 && !u.seen { 1 } else { 8 }
+    if t.combat { u.ap -= cost }
+    t.units[m] = u
+    t.wait = u.mv
+    if u.mv > 1 { t.snd.push(SFX_STEP) }
+    if u.team != 1 || u.seen { t.focus(x, y) }
+    let fresh = t.look()
+    let saw = t.spot()
+    if !t.combat && (fresh > 0 || saw) {
+        t.begin_combat()
+        return
+    }
+    if fresh > 0 && u.team == 0 {
+        // stop and let the player think again
+        t.path = []
+        t.tell("New hostile in sight.")
+    }
+    t.interrupts(m)
+    if t.path.len() == 0 || !t.units[m].alive {
+        t.mover = -1
+        t.path = []
+        if t.turn == 0 { t.replan() }
+    }
+}
+
+fn Tac.count(t: Tac, team: i32) -> i32 {
+    let n: i32 = 0
+    for u in t.units { if u.alive && u.team == team { n += 1 } }
+    n
+}
+pub fn Tac.foes_left(t: Tac) -> i32 { t.count(1) }
+pub fn Tac.mercs_left(t: Tac) -> i32 { t.count(0) }
+
+pub fn Tac.end_turn(mut t: Tac) {
+    if t.turn != 0 || t.done != 0 || t.mover >= 0 || t.wait > 0 { return }
+    if !t.combat { return }
+    t.act = 0
+    t.turn = 2
+    t.cur = 0
+    t.tries = 0
+    t.refresh(2)
+}
+/// New action points for a side; a few saved ones carry over.
+fn Tac.refresh(mut t: Tac, team: i32) {
+    for n in 0..t.units.len() {
+        if t.units[n].team == team && t.units[n].alive { t.units[n].ap = max_ap(t.units[n]) + imin(t.units[n].ap, 4) }
+    }
+}
+fn Tac.next_side(mut t: Tac) {
+    t.cur = 0
+    t.tries = 0
+    if t.turn == 2 {
+        t.turn = 1
+        t.refresh(1)
+        return
+    }
+    t.turn = 0
+    t.round += 1
+    t.refresh(0)
+    t.banner = 50
+    let _ = t.look()
+    let live = t.spot()
+    for u in t.units { if u.alive && u.team == 1 && u.seen { live = true } }
+    t.quiet = if live { 0 } else { t.quiet + 1 }
+    if t.quiet >= 3 && !t.defend {
+        t.combat = false
+        t.kx = -1
+        for n in 0..t.units.len() { if t.units[n].team == 1 { t.units[n].alert = false } }
+        t.tell("The trail is cold. Your team moves freely again.")
+    }
+    if t.sel >= 0 { if t.units[ix(t.sel)].alive { t.focus(t.units[ix(t.sel)].x, t.units[ix(t.sel)].y) } }
+    t.replan()
+}
+
+/// Best visible target for a unit, or -1.
+fn Tac.target(t: Tac, a: u64) -> i32 {
+    let u = t.units[a]
+    let best: i32 = -1
+    let top: i32 = -1
+    for n in 0..t.units.len() {
+        let v = t.units[n]
+        if v.alive && hostile(u.team, v.team) && t.sees(u, v) {
+            let q = t.chance(u, v, 0, 0, false) * 2 + (100 - v.hp) / 2 + 30 - dist(u.x, u.y, v.x, v.y)
+            if q > top {
+                top = q
+                best = n.to_i32()
+            }
+        }
+    }
+    best
+}
+/// One decision of a computer-run unit. Returns false when it is finished.
+fn Tac.think(mut t: Tac, a: u64) -> bool {
+    let u = t.units[a]
+    let w = WEAPONS[ix(u.wpn)]
+    if u.ammo <= 0 { return t.reload(a) }
+    let v = t.target(a)
+    if v >= 0 {
+        let b = ix(v)
+        let e = t.units[b]
+        let d = dist(u.x, u.y, e.x, e.y)
+        if u.gren > 0 && u.ap >= GRENADE_AP && d > 3 && d <= GRENADE_RANGE {
+            let near: i32 = 0
+            for o in t.units { if o.alive && dist(o.x, o.y, e.x, e.y) <= 2 { near += if hostile(o.team, u.team) { 1 } else { -3 } } }
+            if (near >= 2 || t.cover(u.x, u.y, e.x, e.y, e.crouch) > 20) && near > 0 && t.rng.chance(60) { return t.throw(a, e.x, e.y) }
+        }
+        let c = t.chance(u, e, 0, 0, false)
+        let cost = shot_ap(u, 0, false)
+        if t.tries < 1 && u.ap >= cost + 4 && (c < 42 || t.cover(e.x, e.y, u.x, u.y, true) == 0) {
+            // look for a better firing position first
+            t.tries += 1
+            if t.position(a, e, u.ap - cost) { return true }
+        }
+        if c < 22 && t.tries < 2 {
+            // out of effective range: close the distance instead of staring
+            t.tries = 2
+            if t.send(a, e.x, e.y, u.ap * 2 / 3) { return true }
+        }
+        if u.ap >= cost && c >= 8 {
+            let aim = iclamp((u.ap - cost) / 2, 0, 3)
+            if u.ap >= cost * 2 && c > 45 { aim = 0 }
+            let burst = w.burst > 0 && c > 38 && u.ammo >= w.burst && u.ap >= cost + 3 && t.rng.chance(55)
+            if burst { aim = 0 }
+            return t.shoot(a, b, aim, if c > 80 && t.rng.chance(40) { 1 } else { 0 }, burst, false)
+        }
+        if !u.crouch && u.ap >= 2 {
+            t.units[a].ap -= 2
+            t.units[a].crouch = true
+            return true
+        }
+        return false
+    }
+    if !u.alert && u.team == 1 {
+        // sentries stretch their legs
+        if t.tries == 0 && t.rng.chance(25) {
+            t.tries = 9
+            let x = iclamp(u.x + t.rng.range(-2, 2), 0, N - 1)
+            let y = iclamp(u.y + t.rng.range(-2, 2), 0, N - 1)
+            if t.free(x, y) { return t.send(a, x, y, 6) }
+        }
+        return false
+    }
+    if t.tries >= 2 { return false }
+    t.tries += 1
+    let gx = t.kx
+    let gy = t.ky
+    if u.team == 2 {
+        // militia hold their ground unless the enemy is close by
+        return false
+    }
+    if gx < 0 { return false }
+    if dist(u.x, u.y, gx, gy) <= 2 {
+        gx = t.rng.below(N)
+        gy = t.rng.below(N)
+    }
+    t.send(a, gx, gy, u.ap * 2 / 3)
+}
+/// Walks toward a point, spending at most `budget`.
+fn Tac.send(mut t: Tac, a: u64, x: i32, y: i32, budget: i32) -> bool {
+    let u = t.units[a]
+    t.flood(u.x, u.y, true, u.crouch)
+    let r = t.route(x, y)
+    if r.len() == 0 { return false }
+    // keep the affordable front part (the route is stored back to front)
+    let keep: Vec<i32> = []
+    for c in r { if t.reach[ix(c)] <= budget { keep.push(c) } }
+    while keep.len() > 0 && t.at(keep[0] % N, keep[0] / N) >= 0 { let _ = try keep.remove(0) }
+    if keep.len() == 0 { return false }
+    if t.units[a].crouch && budget > 8 { t.units[a].crouch = false }
+    t.path = move keep
+    t.mover = a.to_i32()
+    true
+}
+fn Tac.position(mut t: Tac, a: u64, e: Unit, budget: i32) -> bool {
+    let u = t.units[a]
+    t.flood(u.x, u.y, false, u.crouch)
+    let here = t.spot_score(u, e, 0)
+    let best = here + 10
+    let bx: i32 = -1
+    let by: i32 = -1
+    for y in imax(0, u.y - 6)..imin(N, u.y + 7) {
+        for x in imax(0, u.x - 6)..imin(N, u.x + 7) {
+            let c = t.reach[cell(x, y)]
+            if c > 0 && c <= budget && t.at(x, y) < 0 {
+                let p = Unit { x, y, ..u }
+                let q = t.spot_score(p, e, c)
+                if q > best {
+                    best = q
+                    bx = x
+                    by = y
+                }
+            }
+        }
+    }
+    if bx < 0 { return false }
+    t.path = t.route(bx, by)
+    t.mover = a.to_i32()
+    true
+}
+fn Tac.spot_score(t: Tac, p: Unit, e: Unit, cost: i32) -> i32 {
+    let c = t.chance(p, e, 0, 0, false)
+    if c == 0 || !t.sees(p, e) { return -50 }
+    c + t.cover(e.x, e.y, p.x, p.y, true) - cost
+}
+
+/// One 60 Hz tick: animation first, then whoever is acting.
+pub fn Tac.step(mut t: Tac) {
+    for u in mut t.units {
+        if u.mv > 0 { u.mv -= 1 }
+        if u.hurt > 0 { u.hurt -= 1 }
+    }
+    for k in mut t.tracers { k.t += 1 }
+    t.tracers.retain { k => k.t < 14 }
+    for b in mut t.blasts { b.t += 1 }
+    t.blasts.retain { b => b.t < 34 }
+    for f in mut t.floats { f.t += 1 }
+    t.floats.retain { f => f.t < 60 }
+    if t.msg_t > 0 { t.msg_t -= 1 }
+    if t.banner > 0 { t.banner -= 1 }
+    t.camx += (t.tox - t.camx) * 0.14
+    t.camy += (t.toy - t.camy) * 0.14
+    let n: u64 = 0
+    while n < t.lobs.len() {
+        t.lobs[n].t -= 1
+        if t.lobs[n].t <= 0 {
+            let l = t.lobs[n]
+            let _ = try t.lobs.swap_remove(n)
+            t.explode(l)
+        } else { n += 1 }
+    }
+    if t.done != 0 {
+        t.done_t += 1
+        return
+    }
+    if t.wait > 0 {
+        t.wait -= 1
+        return
+    }
+    if t.lobs.len() > 0 { return }
+    if t.foes_left() == 0 {
+        t.done = 1
+        t.snd.push(SFX_POWER)
+        return
+    }
+    if t.mercs_left() == 0 {
+        t.done = 2
+        return
+    }
+    if t.mover >= 0 {
+        if t.path.len() == 0 { t.mover = -1 } else { t.advance() }
+        return
+    }
+    if t.turn == 0 {
+        if t.sel < 0 || !t.units[ix(t.sel)].alive { t.replan() }
+        return
+    }
+    // computer sides act one unit at a time
+    while t.cur < t.units.len().to_i32() {
+        let k = ix(t.cur)
+        if t.units[k].team == t.turn && t.units[k].alive {
+            if t.think(k) {
+                if t.units[k].seen || t.units[k].team == 2 { t.focus(t.units[k].x, t.units[k].y) }
+                return
+            }
+        }
+        t.cur += 1
+        t.tries = 0
+    }
+    t.next_side()
+}
+
+fn sx(t: Tac, x: f32, y: f32) -> i32 { ((x - y) * 16.0 - t.camx).round().to_i32() + 340 }
+fn sy(t: Tac, x: f32, y: f32) -> i32 { ((x + y) * 8.0 - t.camy).round().to_i32() + 150 }
+/// The tile under a screen point.
+pub fn Tac.tile_at(t: Tac, mx: i32, my: i32) -> (i32, i32) {
+    let a = ((mx - 340).to_f32() + t.camx) / 16.0
+    let b = ((my - 150 - 8).to_f32() + t.camy) / 8.0
+    (((a + b) / 2.0 + 0.5).floor().to_i32(), ((b - a) / 2.0 + 0.5).floor().to_i32())
+}
+/// The visible unit under a screen point, or -1.
+pub fn Tac.unit_at(t: Tac, mx: i32, my: i32) -> i32 {
+    let best: i32 = -1
+    let deep: i32 = -1
+    for n in 0..t.units.len() {
+        let u = t.units[n]
+        if u.alive && (u.team != 1 || u.seen) {
+            let x = sx(t, u.x.to_f32(), u.y.to_f32())
+            let y = sy(t, u.x.to_f32(), u.y.to_f32()) + 8
+            if iabs(mx - x) <= 9 && my > y - 27 && my < y + 5 && u.x + u.y > deep {
+                deep = u.x + u.y
+                best = n.to_i32()
+            }
+        }
+    }
+    best
+}
+
+/// Where a unit is drawn, between tiles while walking.
+fn Tac.pos(t: Tac, u: Unit) -> (i32, i32) {
+    let k = u.mv.to_f32() / 8.0
+    let x = u.x.to_f32() + (u.fx - u.x).to_f32() * k
+    let y = u.y.to_f32() + (u.fy - u.y).to_f32() * k
+    if u.mv == 0 { (sx(t, u.x.to_f32(), u.y.to_f32()), sy(t, u.x.to_f32(), u.y.to_f32()) + 8) } else { (sx(t, x, y), sy(t, x, y) + 8) }
+}
+fn Canvas.diamond(mut c: Canvas, x: i32, y: i32, col: u32, k: i32) {
+    for j in 0i32..16 {
+        let w = 16 - iabs(2 * j - 15)
+        c.rect_mix(x + 16 - w, y + j, w * 2, 1, col, k)
+    }
+}
+fn Canvas.diamond_edge(mut c: Canvas, x: i32, y: i32, col: u32) {
+    c.line(x + 15, y, x, y + 8, col)
+    c.line(x + 16, y, x + 31, y + 8, col)
+    c.line(x, y + 8, x + 15, y + 15, col)
+    c.line(x + 31, y + 8, x + 16, y + 15, col)
+}
+fn Tac.draw_man(t: Tac, art: Art, mut c: Canvas, u: Unit, ticks: i32) {
+    let (x, y) = t.pos(u)
+    let team: i32 = if u.team == 1 && u.elite { 3 } else { u.team }
+    let pose = if !u.alive { P_DEAD } else if u.mv > 0 { if (u.mv / 4 + u.x + u.y) % 2 == 0 { P_WALK_A } else { P_WALK_B } } else if u.crouch { P_CROUCH } else { P_STAND }
+    let s = art.men[ix(team * 40 + pose * 8 + u.dir)]
+    if u.alive { c.disc_mix(x, y + 1, 9, 4, 0, 90) }
+    c.blit_c(s, x, y - 15, 0xff3020, u.hurt * 18)
+    if u.alive {
+        let w = imax(u.hp * 16 / imax(u.maxhp, 1), 1)
+        c.rect(x - 9, y - 36, 18, 3, 0x080808)
+        c.rect(x - 8, y - 35, w, 1, if u.team == 1 { 0xff4838 } else if u.team == 2 { 0x60a0ff } else { 0x70e050 })
+        if u.team == 1 && !u.alert && ticks / 20 % 2 == 0 { c.text_c(x, y - 46, "z", 0xa0a0a0) }
+    }
+}
+
+pub fn Tac.draw(t: Tac, art: Art, mut c: Canvas, i: Input, ticks: i32) {
+    c.clip(0, 0, W, 298)
+    c.rect(0, 0, W, 298, 0x0b1014)
+    let (hx, hy) = t.tile_at(i.mx, i.my)
+    let hover = t.unit_at(i.mx, i.my)
+    let mine = t.turn == 0 && t.sel >= 0 && t.mover < 0 && t.done == 0
+    let su = if t.sel >= 0 { t.units[ix(t.sel)] } else { t.units[0] }
+    // ground
+    for y in 0..N {
+        for x in 0..N {
+            let px = sx(t, x.to_f32(), y.to_f32()) - 16
+            let py = sy(t, x.to_f32(), y.to_f32())
+            if px > -32 && px < W && py > -16 && py < 300 {
+                let g = t.ground[cell(x, y)]
+                c.blit(art.ground[ix(g * 4 + (hash2(x, y, 1) & 3).to_i32())], px, py)
+                if g == G_WATER && (ticks / 20 + x * 3 + y * 5) % 11 == 0 { c.rect_mix(px + 12, py + 7, 8, 1, 0xffffff, 90) }
+                if !t.vis[cell(x, y)] { c.diamond(px, py, 0x05080c, 110) }
+                if mine && t.combat && t.act == 0 {
+                    let r = t.reach[cell(x, y)]
+                    if r > 0 && r <= su.ap { c.diamond(px, py, if r <= su.ap - shot_ap(su, 0, false) { 0x50ff70 } else { 0xffd040 }, 34) }
+                }
+                if mine && t.act == 1 && dist(su.x, su.y, x, y) <= GRENADE_RANGE && t.los(su.x, su.y, x, y) >= 0 { c.diamond(px, py, 0xff6030, 44) }
+            }
+        }
+    }
+    // the planned route
+    if mine && t.act == 0 && hover < 0 && on_map(hx, hy) && i.my < 298 {
+        let r = t.reach[cell(hx, hy)]
+        let ok = r > 0 && r < 9999 && (!t.combat || r <= su.ap)
+        if ok {
+            for k in t.route(hx, hy) {
+                let qx = sx(t, (k % N).to_f32(), (k / N).to_f32())
+                let qy = sy(t, (k % N).to_f32(), (k / N).to_f32()) + 8
+                c.disc(qx, qy, 2, 1, 0xffffff)
+            }
+        }
+        c.diamond_edge(sx(t, hx.to_f32(), hy.to_f32()) - 16, sy(t, hx.to_f32(), hy.to_f32()), if ok { 0xe0ffe0 } else { 0x905040 })
+    }
+    if t.sel >= 0 {
+        let (qx, qy) = t.pos(su)
+        c.diamond_edge(qx - 16, qy - 8, if ticks / 15 % 2 == 0 { 0xffff80 } else { 0xc0a030 })
+    }
+    if mine && t.act == 1 && on_map(hx, hy) {
+        for y in hy - 2..hy + 3 {
+            for x in hx - 2..hx + 3 { if on_map(x, y) && dist(x, y, hx, hy) <= 2 { c.diamond(sx(t, x.to_f32(), y.to_f32()) - 16, sy(t, x.to_f32(), y.to_f32()), 0xff2010, 80) } }
+        }
+    }
+    for u in t.units { if !u.alive && (u.team != 1 || t.vis[cell(u.x, u.y)]) { t.draw_man(art, mut c, u, ticks) } }
+    // walls and trees in front of someone turn to glass
+    let glass = Vec.filled<bool>(ix(N * N), false)
+    for u in t.units {
+        if u.alive && (u.team != 1 || u.seen) {
+            for k in 0i32..3 {
+                for d in [k * 100 + k + 101, k * 100 + k + 100, k * 100 + k + 1] {
+                    let x = u.x + d / 100
+                    let y = u.y + d % 100
+                    if on_map(x, y) && k < 2 { glass[cell(x, y)] = true }
+                }
+            }
+        }
+    }
+    // standing things, back to front
+    for s in 0..2 * N - 1 {
+        for x in imax(0, s - N + 1)..imin(N, s + 1) {
+            let y = s - x
+            let k = cell(x, y)
+            let o = t.obj[k]
+            let px = sx(t, x.to_f32(), y.to_f32())
+            let py = sy(t, x.to_f32(), y.to_f32()) + 16
+            if o != O_NONE && px > -30 && px < W + 30 && py > -10 && py < 370 {
+                let b = art.objs[ix(o)]
+                let up: i32 = match o { 4 => 4, 6 => 1, 7 => -1, 8 => 1, 9 => 0, 10 => 3, _ => 0 }
+                if glass[k] && b.h > 34 { c.blit_mix(b, px - b.w / 2, py - b.h - up, 95) } else {
+                    c.blit(b, px - b.w / 2, py - b.h - up)
+                    if !t.vis[k] { c.shadow(b, px - b.w / 2, py - b.h - up, 0x05080c, 90) }
+                }
+            }
+        }
+        for u in t.units {
+            let front = if u.mv > 0 { imax(u.x + u.y, u.fx + u.fy) } else { u.x + u.y }
+            if u.alive && front == s && (u.team != 1 || u.seen) { t.draw_man(art, mut c, u, ticks) }
+        }
+    }
+    if t.night { c.rect_mix(0, 0, W, 298, 0x060c24, 118) }
+    for k in t.tracers {
+        if k.t >= 0 {
+            let xa = sx(t, k.xa, k.ya)
+            let ya = sy(t, k.xa, k.ya) - 10
+            let xb = sx(t, k.xb, k.yb)
+            let yb = sy(t, k.xb, k.yb) - if k.hit { 8 } else { 0 }
+            if k.t < 5 {
+                let u = k.t * 60
+                c.line_add(xa + (xb - xa) * u / 300, ya + (yb - ya) * u / 300, xa + (xb - xa) * (u + 60) / 300, ya + (yb - ya) * (u + 60) / 300, 0xffe080)
+                c.line_add(xa, ya, xb, yb, 0x302408)
+            }
+            if k.t < 4 { c.glow(xa, ya, 16 - k.t * 3, 0xffb040) }
+            if k.t >= 4 { c.glow(xb, yb, 12 - k.t / 2, if k.hit { 0xc01010 } else { 0x908060 }) }
+        }
+    }
+    for l in t.lobs {
+        if l.xa != l.xb || l.ya != l.yb {
+            let u = (26 - l.t).to_f32() / 26.0
+            let x = l.xa.to_f32() + (l.xb - l.xa).to_f32() * u
+            let y = l.ya.to_f32() + (l.yb - l.ya).to_f32() * u
+            c.disc(sx(t, x, y), sy(t, x, y) + 6 - (u * (1.0 - u) * 160.0).to_i32(), 2, 2, 0x203018)
+        }
+    }
+    for b in t.blasts {
+        let x = sx(t, b.x.to_f32(), b.y.to_f32())
+        let y = sy(t, b.x.to_f32(), b.y.to_f32())
+        if b.t < 18 { c.glow(x, y - b.t / 2, 58 - b.t * 2, shade(0xffb050, 300 - b.t * 12)) }
+        for k in 0i32..9 {
+            let a = k.to_f32() * 0.7
+            let d = b.t.to_f32() * 1.3
+            c.disc_mix(x + (a.cos() * d).to_i32(), y - b.t + (a.sin() * d * 0.5).to_i32(), 9, 7, 0x3a342e, imax(0, 170 - b.t * 5))
+        }
+    }
+    for f in t.floats { if f.t >= 0 { c.text_c(sx(t, f.x.to_f32(), f.y.to_f32()), sy(t, f.x.to_f32(), f.y.to_f32()) - 34 - f.t / 3, f.s, f.col) } }
+    // targeting card
+    if mine && hover >= 0 && t.units[ix(hover)].team == 1 && t.act == 0 {
+        let v = t.units[ix(hover)]
+        let (x, y) = t.pos(v)
+        let pct = t.chance(su, v, t.aim, t.zone, t.burst)
+        let cost = shot_ap(su, t.aim, t.burst)
+        c.ring(x, y - 14, 15, 0xff5040)
+        c.ring(x, y - 14, 16, 0x601810)
+        let bx = iclamp(x + 20, 2, W - 124)
+        let by = iclamp(y - 44, 16, 240)
+        c.panel(bx, by, 120, 46)
+        c.text(bx + 6, by + 6, if v.elite { "Palace Guard" } else { "Regime soldier" }, 0xffb0a0)
+        c.text(bx + 6, by + 17, WEAPON_NAMES[ix(v.wpn)], 0xb0b8c0)
+        c.text(bx + 6, by + 31, "$pct% hit", if pct >= 60 { 0x80ff80 } else if pct >= 30 { 0xffe070 } else { 0xff7060 })
+        c.text_r(bx + 114, by + 31, "$cost AP", if cost <= su.ap { 0xffffff } else { 0xff5040 })
+    }
+    if t.banner > 0 {
+        c.rect_mix(0, 118, W, 34, 0, imin(t.banner * 6, 140))
+        let foe = t.turn == 1
+        c.big_c(W / 2, 124, if foe { "ENEMY TURN" } else { "YOUR TURN" }, 3, 0xffffff, if foe { 0xc03020 } else { 0x50a040 })
+    } else if t.turn == 1 && t.done == 0 { c.text_c(W / 2, 20, "- ENEMY MOVING -", if ticks / 20 % 2 == 0 { 0xff7060 } else { 0xb04030 }) }
+    if t.done == 1 { c.big_c(W / 2, 110, "SECTOR SECURE", 4, 0xf0ffd0, 0x50a030) }
+    if t.done == 2 { c.big_c(W / 2, 110, "SQUAD LOST", 4, 0xffd0a0, 0xc02010) }
+    if t.done == 3 { c.big_c(W / 2, 110, "FALLING BACK", 4, 0xffffff, 0x708090) }
+    c.unclip()
+}
+
+/// One automatic decision for the player's side.
+pub fn Tac.bot_act(mut t: Tac) {
+    for n in 0..t.units.len() {
+        let u = t.units[n]
+        if u.alive && u.team == 0 && (!t.combat || u.ap >= 6) {
+            t.sel = n.to_i32()
+            t.replan()
+            if u.ammo <= 0 && t.reload(n) { return }
+            let v = t.target(n)
+            if v >= 0 { if t.chance(u, t.units[ix(v)], 2, 0, false) < 14 { v = -1 } }
+            if v >= 0 {
+                // the player's side gets the same brain the regime uses
+                if t.cur != n.to_i32() {
+                    t.cur = n.to_i32()
+                    t.tries = 0
+                }
+                if t.think(n) { return }
+            } else if t.defend && t.round < 12 {
+                if !u.crouch {
+                    t.stance(n)
+                    return
+                }
+            } else {
+                if u.crouch && u.ap >= 4 {
+                    t.stance(n)
+                    return
+                }
+                // close in on the nearest living foe
+                let best: i32 = -1
+                let top: i32 = 9999
+                for e in t.units {
+                    if e.alive && e.team == 1 {
+                        for y in imax(0, e.y - 5)..imin(N, e.y + 6) {
+                            for x in imax(0, e.x - 5)..imin(N, e.x + 6) {
+                                let c = t.reach[cell(x, y)]
+                                if c > 0 && c < top && dist(x, y, e.x, e.y) <= WEAPONS[ix(u.wpn)].range * 2 / 3 && t.los(x, y, e.x, e.y) >= 0 {
+                                    top = c
+                                    best = y * N + x
+                                }
+                            }
+                        }
+                    }
+                }
+                if best >= 0 {
+                    let r = t.route(best % N, best / N)
+                    for c in r {
+                        if !t.combat || t.reach[ix(c)] <= u.ap - 4 { if t.go(c % N, c / N) { return } }
+                    }
+                }
+            }
+            t.units[n].ap = imin(t.units[n].ap, 5)
+        }
+    }
+    t.cur = -1
+    if t.combat { t.end_turn() } else {
+        // nothing sensible to do: make noise and let them come
+        t.begin_combat()
+    }
+}

@@ -1,0 +1,59 @@
+namespace iron
+
+const SAVE_VER: i32 = 3
+
+fn w_merc(mut d: Vec<i32>, m: Merc) {
+    for v in [m.state, m.sec, m.hp, m.maxhp, m.agi, m.mrk, m.med, m.lvl, m.xp, m.wpn, m.armor, m.gren, m.kits, m.kills] { d.push(v) }
+}
+@overflow(wrap)
+fn checksum(d: [i32], n: u64) -> i32 {
+    let h: u32 = 0x811c9dc5
+    for i in 0..n { h = (h ^ d[i].to_u32()) * 0x01000193 }
+    h.to_i32()
+}
+/// The campaign as words, ending in a checksum.
+pub fn Game.pack(g: Game) -> Vec<i32> {
+    let d: Vec<i32> = [SAVE_VER, g.level, g.cash, g.hour, g.kills, g.battles, g.rng.s.to_i32()]
+    for m in g.mercs { w_merc(mut d, m) }
+    for s in g.sect { for v in [s.own, s.foes, s.militia, s.seen] { d.push(v) } }
+    let p = g.ship
+    for v in [p.gun, p.gun_lv, p.pod, p.shield, p.gen, p.armor, p.hull, p.bombs] { d.push(v) }
+    for v in g.guns { d.push(v) }
+    let c = checksum(d, d.len())
+    d.push(c)
+    d
+}
+pub const SAVE_LEN: u64 = 7 + 12 * 14 + 48 * 4 + 8 + 8 + 1
+
+/// Restores a packed campaign; false leaves the game untouched.
+pub fn Game.unpack(mut g: Game, d: [i32]) -> bool {
+    if d.len() < SAVE_LEN || d[0] != SAVE_VER || d[SAVE_LEN - 1] != checksum(d, SAVE_LEN - 1) { return false }
+    g.level = d[1]
+    g.cash = d[2]
+    g.hour = d[3]
+    g.kills = d[4]
+    g.battles = d[5]
+    g.rng = Rng { s: d[6].to_u32() }
+    let k: u64 = 7
+    g.mercs = []
+    for _ in 0..12 {
+        g.mercs.push(Merc { state: d[k], sec: d[k + 1], hp: d[k + 2], maxhp: d[k + 3], agi: d[k + 4], mrk: d[k + 5], med: d[k + 6], lvl: d[k + 7], xp: d[k + 8], wpn: d[k + 9], armor: d[k + 10], gren: d[k + 11], kits: d[k + 12], kills: d[k + 13] })
+        k += 14
+    }
+    g.sect = []
+    for _ in 0..48 {
+        g.sect.push(Sector { own: d[k], foes: d[k + 1], militia: d[k + 2], seen: d[k + 3] })
+        k += 4
+    }
+    g.ship = Ship { gun: d[k], gun_lv: d[k + 1], pod: d[k + 2], shield: d[k + 3], gen: d[k + 4], armor: d[k + 5], hull: d[k + 6], bombs: d[k + 7] }
+    k += 8
+    g.guns = []
+    for i in 0..8 { g.guns.push(d[k + i]) }
+    g.log = []
+    g.say("Campaign restored. Day ${day(g.hour)}.")
+    g.sel = HOME
+    g.pick = -1
+    for m in g.mercs { if m.state == 1 { g.sel = m.sec } }
+    g.mode = M_MAP
+    true
+}

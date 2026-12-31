@@ -1,0 +1,578 @@
+namespace iron
+
+const AMBER: u32 = 0xffd890
+const PALE: u32 = 0xc4d0da
+const DIM: u32 = 0x8498a8
+
+fn clock(h: i32) -> str {
+    let k = h % 24
+    if k < 10 { "0$k:00" } else { "$k:00" }
+}
+fn backdrop(mut c: Canvas, art: Art, t: i32) {
+    for y in 0..H {
+        for x in 0..W {
+            // drift there and back so the island never shows a seam
+            let u = (x * 5 / 8 + t / 12) % (art.map.w * 2)
+            let p = art.map.at(if u < art.map.w { u } else { art.map.w * 2 - 1 - u }, y * 5 / 7)
+            c.px[ix(y * W + x)] = mix(p & 0xffffff, 0x060a10, 176)
+        }
+    }
+}
+fn header(g: Game, mut c: Canvas) {
+    c.panel(0, 0, W, 18)
+    c.text(8, 6, "Day ${day(g.hour)}  ${clock(g.hour)}", 0xffffff)
+    c.text(96, 6, if is_night(g.hour) { "Night" } else { "Daylight" }, if is_night(g.hour) { 0x90a0ff } else { 0xffe080 })
+    c.text(170, 6, "$$${g.cash}", 0xa0ff90)
+    c.text(236, 6, "Income $$${g.income()}/day", PALE)
+    c.text(376, 6, "Payroll $$${g.payroll()}/day", if g.payroll() > g.income() + g.cash { 0xff7060 } else { PALE })
+    c.text_r(632, 6, "Sectors ${g.held()}/35", AMBER)
+}
+
+pub fn title_screen(mut g: Game, art: Art, mut c: Canvas, i: Input) {
+    backdrop(mut c, art, g.t)
+    let bob = ((g.t.to_f32() * 0.03).sin() * 5.0).to_i32()
+    c.glow(320, 118, 120, 0x402008)
+    c.blit_c(art.ships[ix(S_BOSS)], 530, 190 + bob, 0, 0)
+    c.blit_c(art.ships[ix(S_PLAYER)], 110, 230 - bob, 0, 0)
+    c.glow(104, 249 - bob, 9, 0x3070ff)
+    c.glow(116, 249 - bob, 9, 0x3070ff)
+    c.big_c(320, 44, "IRON MERIDIAN", 6, 0xfff0b0, 0xb04010)
+    c.text_c(320, 98, "Fly the assault. Fight the ground war. Take back the island.", 0xffffff)
+    for k in 0i32..5 {
+        c.blit(art.men[ix(k * 3 % 8)], 180 + k * 56, 128)
+    }
+    c.panel(220, 176, 200, 136)
+    if c.button(i, 236, 188, 168, 18, "NEW CAMPAIGN - EASY", true) { g.start(0) }
+    if c.button(i, 236, 210, 168, 18, "NEW CAMPAIGN - NORMAL", true) { g.start(1) }
+    if c.button(i, 236, 232, 168, 18, "NEW CAMPAIGN - HARD", true) { g.start(2) }
+    if c.button(i, 236, 258, 168, 18, "CONTINUE", g.has_save) { g.back = -1 }
+    if c.button(i, 236, 284, 80, 18, "HOW TO PLAY", true) {
+        g.back = M_TITLE
+        g.mode = M_HELP
+    }
+    if c.button(i, 324, 284, 80, 18, "QUIT", true) { g.quit = true }
+    c.text_c(320, 330, "F11 full screen    M music on/off", DIM)
+}
+
+pub fn help_screen(mut g: Game, art: Art, mut c: Canvas, i: Input) {
+    backdrop(mut c, art, g.t)
+    c.panel(20, 14, 600, 332)
+    c.big_c(320, 22, "FIELD MANUAL", 2, 0xffffff, 0xc08030)
+    let y: i32 = 46
+    let l: i32 = 32
+    c.text(l, y, "THE WAR", AMBER)
+    y = c.wrap(l, y + 11, 280, "Capture the Citadel, far east on the map. Mines and towns pay you every midnight; your soldiers are paid at the same moment. If you cannot pay, they leave.", PALE)
+    y = c.wrap(l, y + 4, 280, "Click a sector with your squad, then a neighbouring one, then use the orders on the right. Train militia so captured ground can defend itself.", PALE)
+    y = c.wrap(l, y + 4, 280, "Missile sites (SAM) make flying nearby much harder until you take them. Airfields allow airlifts.", PALE)
+    c.text(l, y + 8, "THE AIR", AMBER)
+    y = c.wrap(l, y + 19, 280, "Winning the air assault knocks out a third of the garrison before you land and pays salvage. Being shot down hurts the squad. You can also skip it and march in.", PALE)
+    y = c.wrap(l, y + 4, 280, "Arrows or WASD fly, Space fires, B drops a bomb, Shift slows. Or hold the mouse button. Shields return if you avoid fire.", PALE)
+    let r: i32 = 334
+    c.text(r, 46, "THE GROUND", AMBER)
+    let z = c.wrap(r, 57, 280, "Turn based. Every step, shot and stance costs action points (AP). Green tiles leave enough AP to shoot, yellow ones do not.", PALE)
+    z = c.wrap(r, z + 4, 280, "Crates, sandbags, windows and walls next to a soldier give cover against fire from that side. Crouching makes low cover far better.", PALE)
+    z = c.wrap(r, z + 4, 280, "Unspent AP let a soldier interrupt: they may fire when an enemy crosses their view. The enemy does the same.", PALE)
+    z += 6
+    for s in ["Click ground     move", "Click enemy      shoot", "Wheel or 1-4     aim longer (more AP)", "Z                head, body or legs", "F                burst fire", "C                crouch or stand", "R                reload", "G                grenade", "H                first aid", "Tab              next soldier", "Arrows, edges    look around", "Enter or E       end turn"] {
+        c.text(r, z, s, 0xd8e4a8)
+        z += 10
+    }
+    if c.button(i, 540, 322, 70, 16, "BACK", true) || i.hit(K_ESC) { g.mode = g.back }
+}
+
+fn icon(mut c: Canvas, k: u8, x: i32, y: i32) {
+    if k == 't' || k == 'H' {
+        for n in 0i32..3 {
+            c.rect(x - 9 + n * 6, y - 2 + n % 2 * 2, 5, 5, 0xe8dcc0)
+            c.rect(x - 9 + n * 6, y - 4 + n % 2 * 2, 5, 2, if k == 'H' { 0x4080d0 } else { 0xb04830 })
+        }
+    }
+    if k == 'm' {
+        for n in 0i32..6 { c.rect(x - n, y - 5 + n, n * 2 + 1, 1, 0x605850) }
+        c.rect(x - 2, y - 2, 5, 3, 0x101010)
+        c.dot(x + 4, y, 0xffe040)
+        c.dot(x - 4, y, 0xffe040)
+    }
+    if k == 'a' {
+        c.rect(x - 11, y - 3, 23, 6, 0x505050)
+        for n in 0i32..4 { c.rect(x - 9 + n * 6, y, 3, 1, 0xffffff) }
+    }
+    if k == 's' {
+        c.rect(x - 5, y + 1, 11, 3, 0x505840)
+        for n in 0i32..3 { c.line(x - 4 + n * 3, y, x + n * 3, y - 6, 0xf0f0f0) }
+        c.dot(x + 6, y - 6, 0xff3020)
+    }
+    if k == 'C' {
+        c.rect(x - 9, y - 5, 19, 9, 0xd8c8a0)
+        for n in 0i32..5 { c.rect(x - 9 + n * 4, y - 8, 3, 3, 0xd8c8a0) }
+        c.rect(x - 2, y - 1, 5, 5, 0x40302a)
+        c.line(x, y - 9, x, y - 15, 0xe0e0e0)
+        c.rect(x + 1, y - 15, 6, 4, 0xe02020)
+    }
+}
+
+const MX: i32 = 6
+const MY: i32 = 22
+pub fn map_screen(mut g: Game, art: Art, mut c: Canvas, i: Input) {
+    c.rect(0, 0, W, H, 0x10161c)
+    header(g, mut c)
+    c.blit(art.map, MX, MY)
+    if is_night(g.hour) { c.rect_mix(MX, MY, 416, 276, 0x081030, 90) }
+    let squad = g.squad(g.sel)
+    let near: Vec<i32> = []
+    if squad.len() > 0 { near = neighbours(g.sel) }
+    for s in 0i32..48 {
+        let k = sector_kind(s)
+        if k != '~' {
+            let x = MX + s % 8 * SECT
+            let y = MY + s / 8 * SECT_H
+            let q = g.sect[ix(s)]
+            c.rect_mix(x + 1, y + 1, SECT - 2, SECT_H - 2, if q.own == 1 { 0x30c050 } else { 0xc02818 }, 46)
+            c.frame(x, y, SECT, SECT_H, if q.own == 1 { 0x4a8a50 } else { 0x7a3a30 })
+            icon(mut c, k, x + 26, y + 20)
+            c.text(x + 3, y + 3, grid_name(s), 0xe0e0d0)
+            if q.own == 0 { c.text_r(x + SECT - 3, y + SECT_H - 10, if q.seen == 1 { "${q.foes}" } else { "?" }, 0xff9080) } else if q.militia > 0 { c.text_r(x + SECT - 3, y + SECT_H - 10, "${q.militia}", 0x90c0ff) }
+            let n = g.squad(s).len()
+            if n > 0 {
+                c.disc(x + 9, y + SECT_H - 9, 7, 6, 0x183018)
+                c.disc(x + 9, y + SECT_H - 9, 6, 5, 0x60c040)
+                c.text(x + 7, y + SECT_H - 12, "$n", 0xffffff)
+            }
+            for b in near { if b == s && g.t / 16 % 2 == 0 { c.frame(x + 2, y + 2, SECT - 4, SECT_H - 4, 0xffe070) } }
+            if inside(i, x, y, SECT, SECT_H) {
+                c.frame(x, y, SECT, SECT_H, 0xffffff)
+                if i.click {
+                    g.sfx(SFX_CLICK)
+                    let adj = false
+                    for b in near { if b == s { adj = true } }
+                    if (adj || g.can_lift(g.sel, s)) && squad.len() > 0 && g.pick != s { g.pick = s } else {
+                        g.sel = s
+                        g.pick = -1
+                    }
+                }
+            }
+        }
+    }
+    let bx = MX + g.sel % 8 * SECT
+    let by = MY + g.sel / 8 * SECT_H
+    c.frame(bx, by, SECT, SECT_H, 0xffffff)
+    c.frame(bx + 1, by + 1, SECT - 2, SECT_H - 2, 0x80ff80)
+    if g.pick >= 0 {
+        let px = MX + g.pick % 8 * SECT
+        let py = MY + g.pick / 8 * SECT_H
+        c.frame(px, py, SECT, SECT_H, 0xffc040)
+        c.frame(px + 1, py + 1, SECT - 2, SECT_H - 2, 0xffc040)
+        c.line(bx + 26, by + 23, px + 26, py + 23, 0xffe080)
+    }
+    // log
+    c.panel(MX, 300, 416, 56)
+    let ly: i32 = 304
+    let from: u64 = if g.log.len() > 5 { g.log.len() - 5 } else { 0 }
+    for n in from..g.log.len() {
+        c.text(MX + 6, ly, g.log[n], if n + 1 == g.log.len() { 0xffffff } else { DIM })
+        ly += 10
+    }
+    // sector card
+    let s = if g.pick >= 0 { g.pick } else { g.sel }
+    let q = g.sect[ix(s)]
+    let x: i32 = 428
+    c.panel(x, 22, 206, 90)
+    c.text(x + 8, 28, "${grid_name(s)}  ${SECTOR_NAMES[ix(s)]}", AMBER)
+    c.text(x + 8, 40, kind_name(sector_kind(s)), PALE)
+    c.text_r(x + 198, 40, if q.own == 1 { "LIBERATED" } else { "OCCUPIED" }, if q.own == 1 { 0x80ff80 } else { 0xff7060 })
+    if sector_income(s) > 0 { c.text(x + 8, 54, "Income $$${sector_income(s)}/day", 0xa0ff90) }
+    if q.own == 1 { c.text(x + 8, 66, "Militia ${q.militia}/8", 0x90c0ff) } else if q.seen == 1 { c.text(x + 8, 66, "Garrison about ${q.foes}", 0xff9080) } else { c.text(x + 8, 66, "Garrison unknown", 0xff9080) }
+    let sam = g.sam_cover(s)
+    if q.own == 0 { c.text(x + 8, 78, if sam > 0 { "Air threat ${g.threat(s)} (SAM cover!)" } else { "Air threat ${g.threat(s)}" }, if sam > 0 { 0xffb040 } else { PALE }) }
+    let to = g.pick
+    if to >= 0 {
+        let own = g.sect[ix(to)].own == 1
+        let adj = false
+        for b in near { if b == to { adj = true } }
+        if adj {
+            if c.button(i, x + 8, 91, 190, 16, if own { "MARCH HERE (3 HOURS)" } else { "ATTACK THIS SECTOR" }, true) || i.hit(K_ENTER) {
+                g.pick = -1
+                g.march(g.sel, to)
+                return
+            }
+        } else if c.button(i, x + 8, 91, 190, 16, "AIRLIFT $$300 (1 HOUR)", g.cash >= 300) {
+            g.cash -= 300
+            for m in squad { g.mercs[ix(m)].sec = to }
+            g.sel = to
+            g.pick = -1
+            g.pass(1)
+            return
+        }
+    } else if squad.len() > 0 { c.text(x + 8, 95, "Pick a flashing sector to move.", DIM) }
+    // squad card
+    c.panel(x, 116, 206, 126)
+    c.text(x + 8, 121, if squad.len() > 0 { "SQUAD HERE" } else { "NO SQUAD HERE" }, AMBER)
+    let y: i32 = 133
+    for m in squad {
+        let d = g.mercs[ix(m)]
+        c.text(x + 8, y, MERC_NICKS[ix(m)], 0xffffff)
+        c.text(x + 52, y, "L${d.lvl}", DIM)
+        c.text(x + 72, y, WEAPON_NAMES[ix(d.wpn)], PALE)
+        c.bar(x + 156, y + 1, 42, 6, d.hp, d.maxhp, if d.hp * 2 < d.maxhp { 0xe04030 } else { 0x50c040 })
+        y += 13
+    }
+    if squad.len() == 0 && g.team_size() == 0 { let _ = c.wrap(x + 8, 136, 190, "You have no soldiers. Hire some first: two or three are enough for the nearest sectors.", 0xffb040) }
+    // orders
+    c.panel(x, 246, 206, 110)
+    if c.button(i, x + 8, 252, 92, 18, "HIRE", true) || i.hit(letter('H')) {
+        g.pick = 0
+        g.mode = M_HIRE
+        return
+    }
+    if c.button(i, x + 106, 252, 92, 18, "ARMORY", g.team_size() > 0) {
+        g.pick = -1
+        g.mode = M_ARMORY
+        return
+    }
+    if c.button(i, x + 8, 273, 92, 18, "HANGAR", true) { g.mode = M_HANGAR }
+    if c.button(i, x + 106, 273, 92, 18, "MILITIA $$400", g.can_train(g.sel)) {
+        g.train(g.sel)
+        return
+    }
+    if c.button(i, x + 8, 294, 92, 18, "REST 6 HOURS", true) {
+        g.pass(6)
+        return
+    }
+    if c.button(i, x + 106, 294, 92, 18, "REST 24 HOURS", true) {
+        g.pass(24)
+        return
+    }
+    if c.button(i, x + 8, 315, 60, 18, "SAVE", true) {
+        g.want_save = true
+        g.say("Campaign saved.")
+        g.sfx(SFX_CLICK)
+    }
+    if c.button(i, x + 73, 315, 60, 18, "MANUAL", true) {
+        g.back = M_MAP
+        g.mode = M_HELP
+    }
+    if c.button(i, x + 138, 315, 60, 18, "MENU", true) {
+        g.want_save = true
+        g.mode = M_TITLE
+    }
+    c.text(x + 8, 341, "Gunship hull ${g.ship.hull}%", if g.ship.hull < 50 { 0xff8060 } else { DIM })
+}
+
+pub fn hire_screen(mut g: Game, art: Art, mut c: Canvas, i: Input) {
+    backdrop(mut c, art, g.t)
+    header(g, mut c)
+    c.panel(8, 24, 372, 328)
+    c.text(18, 30, "SOLDIERS FOR HIRE", AMBER)
+    c.text_r(370, 30, "Team ${g.team_size()}/8", PALE)
+    for m in 0..NM {
+        let x = 16 + m % 3 * 120
+        let y = 42 + m / 3 * 76
+        let d = g.mercs[ix(m)]
+        let on = g.pick == m
+        let hot = inside(i, x, y, 116, 72)
+        c.panel(x, y, 116, 72)
+        if on { c.frame(x, y, 116, 72, 0xffc040) } else if hot { c.frame(x, y, 116, 72, 0xffffff) }
+        c.blit(art.men[ix((if d.state == 2 { 32 } else { 0 }) + 2)], x + 4, y + 16)
+        c.text(x + 6, y + 5, MERC_NICKS[ix(m)], 0xffffff)
+        c.text_r(x + 110, y + 5, "L${d.lvl}", AMBER)
+        c.text(x + 44, y + 20, "HP  ${d.maxhp}", PALE)
+        c.text(x + 44, y + 30, "AGI ${d.agi}", PALE)
+        c.text(x + 44, y + 40, "MRK ${d.mrk}", PALE)
+        c.text(x + 44, y + 50, "MED ${d.med}", PALE)
+        c.text(x + 6, y + 61, if d.state == 1 { "HIRED" } else if d.state == 2 { "KILLED" } else { "$$${MERCS[ix(m)].pay}/day" }, if d.state == 1 { 0x80ff80 } else if d.state == 2 { 0xff5040 } else { 0xa0ff90 })
+        if hot && i.click {
+            g.pick = m
+            g.sfx(SFX_CLICK)
+        }
+    }
+    let m = iclamp(g.pick, 0, NM - 1)
+    let d = g.mercs[ix(m)]
+    let fee = MERCS[ix(m)].pay * 3
+    c.panel(388, 24, 244, 328)
+    c.text(400, 32, MERC_NAMES[ix(m)], AMBER)
+    c.text(400, 44, "\"${MERC_NICKS[ix(m)]}\", level ${d.lvl}", PALE)
+    let y = c.wrap(400, 62, 222, MERC_BIOS[ix(m)], 0xffffff) + 8
+    for r in 0i32..4 {
+        let v: i32 = match r { 0 => d.maxhp, 1 => d.agi, 2 => d.mrk, _ => d.med }
+        c.text(400, y + r * 14, match r { 0 => "Health", 1 => "Agility", 2 => "Marksman", _ => "Medical" }, DIM)
+        c.bar(460, y + r * 14, 130, 8, v, 100, 0x60a0d0)
+        c.text(596, y + r * 14, "$v", 0xffffff)
+    }
+    c.text(400, y + 64, "Weapon   ${WEAPON_NAMES[ix(d.wpn)]}", PALE)
+    c.text(400, y + 76, "Kills    ${d.kills}", PALE)
+    c.text(400, y + 92, "First three days: $$$fee", 0xa0ff90)
+    c.text(400, y + 104, "Then $$${MERCS[ix(m)].pay} every midnight.", DIM)
+    if d.state == 0 {
+        if c.button(i, 400, 300, 220, 18, "HIRE FOR $$$fee", g.cash >= fee && g.team_size() < 8) { let _ = g.hire(m) }
+    } else if d.state == 1 {
+        if c.button(i, 400, 300, 220, 18, "DISMISS", true) {
+            g.mercs[ix(m)].state = 0
+            g.mercs[ix(m)].sec = HOME
+            g.say("${MERC_NICKS[ix(m)]} has left the team.")
+        }
+    }
+    if c.button(i, 400, 326, 220, 18, "BACK TO MAP", true) || i.hit(K_ESC) {
+        g.mode = M_MAP
+        g.pick = -1
+    }
+}
+
+pub fn armory_screen(mut g: Game, art: Art, mut c: Canvas, i: Input) {
+    backdrop(mut c, art, g.t)
+    header(g, mut c)
+    let team: Vec<i32> = []
+    for m in 0..NM { if g.mercs[ix(m)].state == 1 { team.push(m) } }
+    if team.len() == 0 {
+        g.mode = M_MAP
+        return
+    }
+    if g.pick < 0 || g.mercs[ix(g.pick)].state != 1 { g.pick = team[0] }
+    c.panel(8, 24, 150, 328)
+    c.text(18, 30, "TEAM", AMBER)
+    for n in 0..team.len() {
+        let m = team[n]
+        if c.tab(i, 14, 42 + n.to_i32() * 26, 138, 23, "${MERC_NICKS[ix(m)]} (${grid_name(g.mercs[ix(m)].sec)})", g.pick == m) { g.pick = m }
+    }
+    let m = g.pick
+    let d = g.mercs[ix(m)]
+    c.panel(164, 24, 300, 328)
+    c.text(174, 30, "WEAPONS", AMBER)
+    c.text(268, 30, "DMG RNG  AP MAG", DIM)
+    for w in 0..NW {
+        let y = 44 + w * 37
+        let q = WEAPONS[ix(w)]
+        c.rect_mix(170, y, 288, 34, if d.wpn == w { 0x806020 } else { 0x000000 }, 90)
+        c.text(176, y + 4, WEAPON_NAMES[ix(w)], 0xffffff)
+        c.text(268, y + 4, "${q.dmg}", PALE)
+        c.text(292, y + 4, "${q.range}", PALE)
+        c.text(320, y + 4, "${q.ap}", PALE)
+        c.text(340, y + 4, "${q.mag}", PALE)
+        c.text(176, y + 18, if d.wpn == w { "In hand" } else if q.burst > 0 { "Burst ${q.burst}" } else { "Single shot" }, DIM)
+        c.text(268, y + 18, "Stock ${g.guns[ix(w)]}", if g.guns[ix(w)] > 0 { 0x80ff80 } else { DIM })
+        if c.button(i, 366, y + 3, 88, 13, "BUY $$${q.price}", g.cash >= q.price) { if g.buy(q.price) { g.guns[ix(w)] += 1 } }
+        if c.button(i, 366, y + 18, 88, 13, "EQUIP", g.guns[ix(w)] > 0 && d.wpn != w) { g.equip(m, w) }
+    }
+    c.panel(470, 24, 162, 328)
+    c.text(480, 30, MERC_NAMES[ix(m)], AMBER)
+    c.blit(art.men[2], 476, 42)
+    c.text(520, 48, "HP ${d.hp}/${d.maxhp}", PALE)
+    c.text(520, 60, "MRK ${d.mrk}", PALE)
+    c.text(520, 72, "Level ${d.lvl}", PALE)
+    c.text(480, 94, "Weapon", DIM)
+    c.text(480, 104, WEAPON_NAMES[ix(d.wpn)], 0xffffff)
+    c.text(480, 122, "Body armor ${d.armor}/4", 0xffffff)
+    if d.armor < 4 { if c.button(i, 480, 133, 142, 15, "UPGRADE $$${armor_cost(d.armor)}", g.cash >= armor_cost(d.armor)) { if g.buy(armor_cost(d.armor)) { g.mercs[ix(m)].armor += 1 } } }
+    c.text(480, 160, "Grenades ${d.gren}/4", 0xffffff)
+    if c.button(i, 480, 171, 142, 15, "BUY $$120", g.cash >= 120 && d.gren < 4) { if g.buy(120) { g.mercs[ix(m)].gren += 1 } }
+    c.text(480, 198, "Medkits ${d.kits}/5", 0xffffff)
+    if c.button(i, 480, 209, 142, 15, "BUY $$150", g.cash >= 150 && d.kits < 5) { if g.buy(150) { g.mercs[ix(m)].kits += 1 } }
+    let _ = c.wrap(480, 240, 146, "Weapons dropped by the regime go into stock after a battle. Ammunition is always supplied.", DIM)
+    if c.button(i, 480, 326, 142, 18, "BACK TO MAP", true) || i.hit(K_ESC) {
+        g.mode = M_MAP
+        g.pick = -1
+    }
+}
+
+pub fn hangar_screen(mut g: Game, art: Art, mut c: Canvas, i: Input) {
+    backdrop(mut c, art, g.t)
+    header(g, mut c)
+    c.panel(8, 24, 200, 328)
+    c.text(18, 30, "GUNSHIP ALBATROSS", AMBER)
+    let s = art.ships[ix(S_PLAYER)]
+    for y in 0i32..108 {
+        for x in 0i32..102 {
+            let p = s.at(x / 3, y / 3)
+            if p != 0 { c.dot(57 + x, 52 + y, p & 0xffffff) }
+        }
+    }
+    let p = g.ship
+    c.text(18, 176, "Hull", DIM)
+    c.bar(70, 176, 126, 8, p.hull, 100, if p.hull < 50 { 0xe04030 } else { 0xd08030 })
+    c.text(18, 192, "Gun", DIM)
+    c.text(70, 192, "${GUN_NAMES[ix(p.gun)]}", 0xffffff)
+    c.text(18, 206, "Power", DIM)
+    c.text(70, 206, "Level ${p.gun_lv}", 0xffffff)
+    c.text(18, 220, "Pods", DIM)
+    c.text(70, 220, POD_NAMES[ix(p.pod)], 0xffffff)
+    c.text(18, 234, "Bombs", DIM)
+    c.text(70, 234, "${p.bombs}/5", 0xffffff)
+    let fix = (100 - p.hull) * 12
+    if c.button(i, 18, 254, 180, 18, if fix > 0 { "REPAIR HULL $$$fix" } else { "HULL IS SOUND" }, fix > 0 && g.cash >= fix) { if g.buy(fix) { g.ship.hull = 100 } }
+    if c.button(i, 18, 276, 180, 18, "BUY BOMB $$350", p.bombs < 5 && g.cash >= 350) { if g.buy(350) { g.ship.bombs += 1 } }
+    if c.button(i, 18, 326, 180, 18, "BACK TO MAP", true) || i.hit(K_ESC) { g.mode = M_MAP }
+    c.panel(216, 24, 206, 328)
+    c.text(226, 30, "FRONT GUN", AMBER)
+    for k in 0i32..5 {
+        let y = 42 + k * 32
+        let price = GUN_PRICE[ix(k)]
+        c.rect_mix(222, y, 194, 29, if p.gun == k { 0x806020 } else { 0 }, 90)
+        c.text(228, y + 4, GUN_NAMES[ix(k)], 0xffffff)
+        c.text(228, y + 16, match k { 0 => "Reliable stream", 1 => "Wide fan", 2 => "Piercing, fast", 3 => "Heavy, slow", _ => "Growing arc" }, DIM)
+        if p.gun == k { c.text_r(410, y + 10, "FITTED", 0x80ff80) } else if c.button(i, 338, y + 6, 74, 16, if price == 0 { "FIT FREE" } else { "FIT $$$price" }, g.cash >= price) { if g.buy(price) { g.ship.gun = k } }
+    }
+    c.text(226, 208, "SIDEKICKS", AMBER)
+    for k in 1i32..4 {
+        let y = 220 + (k - 1) * 32
+        let price = POD_PRICE[ix(k)]
+        c.rect_mix(222, y, 194, 29, if p.pod == k { 0x806020 } else { 0 }, 90)
+        c.text(228, y + 4, POD_NAMES[ix(k)], 0xffffff)
+        c.text(228, y + 16, match k { 1 => "Extra bullets", 2 => "Seek targets", _ => "Slow, strong" }, DIM)
+        if p.pod == k { c.text_r(410, y + 10, "FITTED", 0x80ff80) } else if c.button(i, 338, y + 6, 74, 16, "FIT $$$price", g.cash >= price) { if g.buy(price) { g.ship.pod = k } }
+    }
+    c.panel(430, 24, 202, 328)
+    c.text(440, 30, "SYSTEMS", AMBER)
+    for k in 0i32..4 {
+        let y = 44 + k * 60
+        let lv: i32 = match k { 0 => p.gun_lv, 1 => p.shield, 2 => p.gen, _ => p.armor }
+        c.text(440, y, match k { 0 => "Gun power", 1 => "Shield", 2 => "Generator", _ => "Armor plate" }, 0xffffff)
+        for n in 0i32..5 { c.rect(530 + n * 18, y, 15, 7, if n < lv { 0xffb030 } else { 0x202830 }) }
+        c.text(440, y + 12, match k { 0 => "More and stronger shots", 1 => "Absorbs more, returns fast", 2 => "Keeps heavy guns firing", _ => "Hull strength" }, DIM)
+        let cost = up_cost(k, lv)
+        if lv < 5 {
+            if c.button(i, 440, y + 24, 182, 16, "UPGRADE $$$cost", g.cash >= cost) {
+                if g.buy(cost) {
+                    if k == 0 { g.ship.gun_lv += 1 }
+                    if k == 1 { g.ship.shield += 1 }
+                    if k == 2 { g.ship.gen += 1 }
+                    if k == 3 { g.ship.armor += 1 }
+                }
+            }
+        } else { c.text(440, y + 28, "MAXIMUM", 0x80ff80) }
+    }
+    let _ = c.wrap(440, 290, 186, "The hull also mends itself slowly while the clock runs. Fitting a gun replaces the old one.", DIM)
+}
+
+pub fn brief_screen(mut g: Game, art: Art, mut c: Canvas, i: Input) {
+    backdrop(mut c, art, g.t)
+    let o = g.op
+    c.panel(90, 40, 460, 280)
+    let name = SECTOR_NAMES[ix(o.sec)]
+    c.big_c(320, 54, match o.kind { 0 => "ASSAULT", 1 => "UNDER ATTACK", _ => "AIR RAID" }, 4, 0xffe0a0, 0xc04018)
+    c.text_c(320, 94, "${grid_name(o.sec)}  $name  -  ${kind_name(sector_kind(o.sec))}  -  ${clock(g.hour)}${if is_night(g.hour) { " (night)" } else { "" }}", 0xffffff)
+    let squad = g.squad(if o.kind == 0 { o.from } else { o.sec })
+    if o.kind != 2 {
+        for n in 0..squad.len() {
+            c.blit(art.men[ix(0)], 120 + n.to_i32() * 26, 112)
+        }
+        c.text(120, 152, "${squad.len()} soldiers", 0x90ff90)
+        let known = g.sect[ix(o.sec)].seen == 1 || o.kind == 1
+        for n in 0..imin(if known { o.foes } else { 3 }, 9) { c.blit(art.men[ix(40 + 4)], 486 - n * 20, 112) }
+        c.text_r(520, 152, if known { "about ${o.foes} hostiles" } else { "strength unknown" }, 0xff9080)
+    } else { c.blit_c(art.ships[ix(S_BOMBER)], 320, 132, 0, 0) }
+    let threat = g.threat(o.sec)
+    if o.kind == 0 {
+        let _ = c.wrap(120, 172, 400, "AIR ASSAULT: fly the gunship through the defences first (air threat $threat). Win and a third of the garrison is gone before you land. Get shot down and the squad starts wounded.", PALE)
+        let _ = c.wrap(120, 216, 400, "GROUND ASSAULT: march in on foot against the full garrison. No flying, no salvage.", PALE)
+        let fit = g.ship.hull >= 25
+        if c.button(i, 120, 250, 192, 22, if fit { "AIR ASSAULT" } else { "GUNSHIP TOO DAMAGED" }, fit) || (fit && i.hit(K_ENTER)) {
+            g.op.by_air = 1
+            g.start_air()
+            return
+        }
+        if c.button(i, 328, 250, 192, 22, "GROUND ASSAULT", true) {
+            g.start_ground()
+            return
+        }
+        if c.button(i, 224, 284, 192, 20, "CALL IT OFF", true) || i.hit(K_ESC) { g.mode = M_MAP }
+    } else if o.kind == 1 {
+        let _ = c.wrap(120, 176, 400, "Regime troops are moving on $name. ${g.sect[ix(o.sec)].militia} militia are dug in beside your squad. Lose here and the sector falls.", PALE)
+        if c.button(i, 120, 250, 192, 22, "DEFEND", true) || i.hit(K_ENTER) {
+            g.start_ground()
+            return
+        }
+        if c.button(i, 328, 250, 192, 22, "PULL OUT", true) { g.abandon() }
+    } else {
+        let _ = c.wrap(120, 176, 400, "Bombers are inbound for $name. Take the gunship up and break the raid (air threat $threat), or lose two days of income there and part of the militia.", PALE)
+        let fit = g.ship.hull >= 25
+        if c.button(i, 120, 250, 192, 22, if fit { "INTERCEPT" } else { "GUNSHIP TOO DAMAGED" }, fit) || (fit && i.hit(K_ENTER)) {
+            g.start_air()
+            return
+        }
+        if c.button(i, 328, 250, 192, 22, "LET THEM COME", true) {
+            g.report = []
+            g.raid_damage()
+            g.mode = M_MAP
+        }
+    }
+}
+
+pub fn report_screen(mut g: Game, art: Art, mut c: Canvas, i: Input) {
+    backdrop(mut c, art, g.t)
+    c.panel(120, 40, 400, 280)
+    c.big_c(320, 54, g.title, 3, 0xffffff, 0xc08030)
+    let y: i32 = 92
+    for s in g.report {
+        c.text(146, y, s, PALE)
+        y += 13
+    }
+    if c.button(i, 240, 292, 160, 18, "CONTINUE", true) || i.hit(K_ENTER) { g.after_report() }
+}
+pub fn end_screen(mut g: Game, art: Art, mut c: Canvas, i: Input, won: bool) {
+    backdrop(mut c, art, g.t)
+    if won {
+        for k in 0i32..5 {
+            let q = g.t + k * 37
+            let r = q % 90
+            c.glow((hash2(q / 90, k, 1) % 600).to_i32() + 20, (hash2(q / 90, k, 2) % 160).to_i32() + 20, imin(r, 46), shade(match k % 3 { 0 => 0xff6040, 1 => 0x60ff70, _ => 0x60a0ff }, imax(0, 256 - r * 3)))
+        }
+    }
+    c.big_c(320, 70, if won { "MERIDIA IS FREE" } else { "CAMPAIGN LOST" }, 5, if won { 0xfff0b0 } else { 0xd0d0d0 }, if won { 0x40a040 } else { 0x801810 })
+    c.panel(170, 140, 300, 130)
+    let _ = c.wrap(186, 152, 270, if won { "The Citadel has fallen and the dictator left on a very small boat. The island belongs to the people who live on it." } else { "There is nobody left to fight and nothing left to pay them with. The regime sends its regards." }, PALE)
+    c.text(186, 200, "Days in the field  ${day(g.hour)}", 0xffffff)
+    c.text(186, 212, "Battles fought     ${g.battles}", 0xffffff)
+    c.text(186, 224, "Enemies defeated   ${g.kills}", 0xffffff)
+    c.text(186, 236, "Sectors held       ${g.held()}", 0xffffff)
+    if c.button(i, 240, 290, 160, 18, "MAIN MENU", true) || i.hit(K_ENTER) { g.mode = M_TITLE }
+}
+
+/// Mouse, keyboard and command bar for the ground battle.
+pub fn ground_screen(mut g: Game, art: Art, mut c: Canvas, i: Input) {
+    g.tac.input(i)
+    g.tac.step()
+    if !g.blind { g.tac.draw(art, mut c, i, g.t) }
+    c.panel(0, 0, W, 14)
+    c.text(6, 4, "${grid_name(g.op.sec)} ${SECTOR_NAMES[ix(g.op.sec)]}", AMBER)
+    c.text(160, 4, if g.tac.combat { "Round ${g.tac.round}" } else { "Free movement" }, PALE)
+    if g.tac.msg_t() > 0 { c.text_c(400, 4, g.tac.msg, 0xffffff) }
+    c.text_r(634, 4, "Hostiles ${g.tac.foes_left()}", 0xff9080)
+    c.panel(0, 298, W, 62)
+    let n: i32 = 0
+    for k in 0..g.tac.units.len() {
+        let u = g.tac.units[k]
+        if u.team == 0 {
+            let x = 4 + n * 46
+            let on = g.tac.sel == k.to_i32()
+            c.rect(x, 302, 44, 54, if on { 0x4a4a20 } else { 0x141c22 })
+            c.frame(x, 302, 44, 54, if on { 0xffd050 } else { 0x33424e })
+            c.clip(x + 1, 303, 42, 30)
+            c.blit(art.men[ix((if u.alive { 0 } else { 32 }) + 1)], x + 4, 306)
+            c.unclip()
+            c.text(x + 3, 334, MERC_NICKS[ix(u.merc)], if u.alive { 0xffffff } else { 0xa04030 })
+            c.bar(x + 3, 344, 38, 5, u.hp, u.maxhp, if u.hp * 2 < u.maxhp { 0xe04030 } else { 0x50c040 })
+            c.bar(x + 3, 350, 38, 4, u.ap, max_ap(u), 0x4090e0)
+            if inside(i, x, 302, 44, 54) && i.click && u.alive && g.tac.turn == 0 { g.tac.select(k.to_i32()) }
+            n += 1
+        }
+    }
+    if g.tac.sel >= 0 {
+        let k = ix(g.tac.sel)
+        let u = g.tac.units[k]
+        let w = WEAPONS[ix(u.wpn)]
+        let x: i32 = 376
+        c.text(x, 302, "${WEAPON_NAMES[ix(u.wpn)]}  ${u.ammo}/${w.mag}", if u.ammo == 0 { 0xff5040 } else { 0xffffff })
+        c.text_r(634, 302, "AP ${u.ap}  HP ${u.hp}", 0x90c0ff)
+        let on = g.tac.turn == 0 && g.tac.done == 0 && g.tac.mover < 0 && g.tac.wait == 0
+        if c.button(i, x, 313, 50, 14, "AIM +${g.tac.aim}", on) { g.tac.aim = (g.tac.aim + 1) % 4 }
+        if c.button(i, x + 52, 313, 50, 14, match g.tac.zone { 0 => "BODY", 1 => "HEAD", _ => "LEGS" }, on) { g.tac.zone = (g.tac.zone + 1) % 3 }
+        if c.button(i, x + 104, 313, 50, 14, if g.tac.burst { "BURST" } else { "SINGLE" }, on && w.burst > 0) { g.tac.burst = !g.tac.burst }
+        if c.button(i, x + 156, 313, 50, 14, if u.crouch { "STAND" } else { "CROUCH" }, on) { g.tac.stance(k) }
+        if c.button(i, x + 208, 313, 50, 14, "RELOAD", on && u.ammo < w.mag) { let _ = g.tac.reload(k) }
+        if c.tab(i, x, 328, 62, 14, "GRENADE ${u.gren}", g.tac.act == 1) && on { g.tac.arm(1) }
+        if c.tab(i, x + 64, 328, 62, 14, "AID ${u.kits}", g.tac.act == 2) && on { g.tac.arm(2) }
+        if c.button(i, x + 128, 328, 64, 14, "NEXT", on) { g.tac.next_merc() }
+        if c.button(i, x + 194, 328, 64, 14, "RETREAT", on && !(g.op.kind == 1 && g.op.sec == HOME)) { g.retreat() }
+        if c.button(i, x, 343, 258, 14, if g.tac.combat { "END TURN" } else { "NO CONTACT - EXPLORE" }, on && g.tac.combat) { g.tac.end_turn() }
+    }
+    if g.tac.done != 0 && g.tac.done_t > 110 { g.finish_ground() }
+}

@@ -1,0 +1,477 @@
+namespace iron
+
+pub const S_PLAYER: i32 = 0
+pub const S_BANK: i32 = 1
+pub const S_DRONE: i32 = 2
+pub const S_FIGHTER: i32 = 3
+pub const S_BOMBER: i32 = 4
+pub const S_DART: i32 = 5
+pub const S_GUNSHIP: i32 = 6
+pub const S_TURRET: i32 = 7
+pub const S_BOSS: i32 = 8
+pub const S_FORT: i32 = 9
+pub const S_ROCKET: i32 = 10
+pub const S_CASH: i32 = 11
+pub const S_POWER: i32 = 12
+pub const S_REPAIR: i32 = 13
+pub const S_POD: i32 = 14
+
+pub const O_NONE: i32 = 0
+pub const O_WALL: i32 = 1
+pub const O_WINDOW: i32 = 2
+pub const O_DOOR: i32 = 3
+pub const O_TREE: i32 = 4
+pub const O_CRATE: i32 = 5
+pub const O_BAGS: i32 = 6
+pub const O_ROCK: i32 = 7
+pub const O_BUSH: i32 = 8
+pub const O_RUBBLE: i32 = 9
+pub const O_BARREL: i32 = 10
+
+/// Every sprite in the game, modelled once at start-up.
+pub struct Art {
+    pub ships: Vec<Sprite>
+    /// ground kind * 4 + variant
+    pub ground: Vec<Sprite>
+    pub objs: Vec<Sprite>
+    /// team * 40 + pose * 8 + facing
+    pub men: Vec<Sprite>
+    pub map: Sprite
+}
+
+pub const DIRX: [i32; 8] = [1, 1, 0, -1, -1, -1, 0, 1]
+pub const DIRY: [i32; 8] = [0, 1, 1, 1, 0, -1, -1, -1]
+
+pub const P_STAND: i32 = 0
+pub const P_WALK_A: i32 = 1
+pub const P_WALK_B: i32 = 2
+pub const P_CROUCH: i32 = 3
+pub const P_DEAD: i32 = 4
+
+priv fn player_ship(k: f32) -> Sprite {
+    let m = Model.new(34, 36)
+    let steel: u32 = 0x8fa3b8
+    let blue: u32 = 0x3a6fb0
+    m.wing(10.0 * k, -2.0, 9.0, 2.0 * k, 6.5 * k, 1.5 * k, 0.0, 2.0, 2.0, steel)
+    m.wing(13.5 * k, -5.0, 7.0, 1.2, 1.6, 0.0, 1.0, 2.0, 1.2, 0x59636f)
+    m.wing(6.0 * k, 3.0, 13.0, 2.4 * k, 3.0 * k, 0.0, 2.0, 3.0, 1.6, blue)
+    m.slab(0.0, -15.0, 10.0, 0.8, 4.6 * k, 0.0, 2.0, 4.5, 3.0, steel)
+    m.slab(0.0, 4.0, 14.0, 3.0 * k, 2.2 * k, 0.0, 5.0, 2.0, 1.5, 0x5d6f82)
+    m.ell(0.0, -4.0, 2.0 * k, 4.4, 6.0, 3.0, 0x35d0e8)
+    m.wing(4.5 * k, 9.0, 16.0, 1.0, 1.6, 1.0, 3.0, 3.0, 1.0, blue)
+    m.pair(6.0 * k, 13.5, 1.8, 1.5, 4.0, 1.0, 0x2a2f36)
+    m.finish(true)
+}
+priv fn ships() -> Vec<Sprite> {
+    let v: Vec<Sprite> = []
+    v.push(player_ship(1.0))
+    v.push(player_ship(0.72))
+    // drone
+    let m = Model.new(20, 20)
+    m.ell(0.0, 0.0, 8.5, 8.5, 0.0, 3.0, 0x8a4038)
+    m.ell(0.0, 0.0, 5.0, 5.0, 2.0, 3.0, 0x4a4f58)
+    m.ell(0.0, 1.0, 2.2, 2.2, 5.0, 2.0, 0xffa030)
+    m.pair(8.0, 2.0, 1.4, 4.0, 1.0, 1.5, 0x5a5f68)
+    v.push(m.finish(true))
+    // fighter
+    m = Model.new(28, 28)
+    m.wing(8.0, -6.0, 5.0, 5.0, 1.4, 2.0, 0.0, 2.0, 1.6, 0x6d7a3a)
+    m.slab(0.0, -12.0, 11.0, 3.4, 0.9, 0.0, 1.0, 4.0, 2.4, 0x8f9a55)
+    m.ell(0.0, 3.0, 1.6, 3.4, 4.0, 2.5, 0xffc860)
+    m.wing(3.6, -12.0, -5.0, 1.8, 1.2, 0.0, 2.0, 2.5, 1.0, 0x505a30)
+    m.wing(9.5, -2.0, 7.0, 0.8, 0.8, 0.0, 2.0, 1.5, 0.8, 0x33383c)
+    v.push(m.finish(true))
+    // bomber
+    m = Model.new(48, 38)
+    m.wing(12.0, -8.0, 5.0, 11.0, 6.0, -2.0, 0.0, 2.4, 2.2, 0x6a5d4c)
+    m.slab(0.0, -16.0, 16.0, 4.6, 3.0, 0.0, 2.0, 5.0, 3.0, 0x8a7a62)
+    m.pair(9.0, 2.0, 2.6, 6.0, 2.0, 3.0, 0x57504a)
+    m.pair(17.0, 0.0, 2.2, 5.0, 2.0, 3.0, 0x57504a)
+    m.pair(9.0, 7.0, 1.4, 1.2, 4.0, 1.0, 0xff7030)
+    m.pair(17.0, 4.5, 1.2, 1.1, 4.0, 1.0, 0xff7030)
+    m.ell(0.0, 10.0, 2.2, 3.6, 5.0, 3.0, 0x70c0d0)
+    m.wing(5.5, -17.0, -12.0, 5.0, 3.0, 0.0, 3.0, 2.0, 1.2, 0x5e5342)
+    v.push(m.finish(true))
+    // dart
+    m = Model.new(16, 24)
+    m.slab(0.0, -10.0, 11.0, 2.8, 0.4, 0.0, 1.0, 4.0, 2.0, 0xb03028)
+    m.wing(4.0, -10.0, 1.0, 3.0, 0.6, -1.5, 0.0, 2.0, 1.2, 0x60282a)
+    m.ell(0.0, -8.0, 1.8, 2.0, 4.0, 2.0, 0xffe080)
+    v.push(m.finish(true))
+    // gunship
+    m = Model.new(40, 40)
+    m.wing(12.0, -9.0, 9.0, 4.0, 5.5, 0.0, 0.0, 3.0, 2.0, 0x4b5b6b)
+    m.slab(0.0, -17.0, 17.0, 6.0, 3.6, 0.0, 1.0, 5.0, 3.0, 0x64788c)
+    m.pair(12.0, 0.0, 4.6, 4.6, 3.0, 2.0, 0x22282e)
+    m.pair(12.0, 0.0, 1.4, 1.4, 5.0, 1.6, 0xa0b0c0)
+    m.ell(0.0, 7.0, 2.8, 4.6, 5.0, 3.0, 0xe06048)
+    m.wing(5.0, 8.0, 18.0, 0.9, 0.9, 0.0, 4.0, 2.0, 0.9, 0x2d3238)
+    v.push(m.finish(true))
+    // turret
+    m = Model.new(28, 28)
+    m.slab(0.0, -12.0, 12.0, 11.0, 11.0, 0.0, 0.0, 2.0, 3.0, 0x6f6a58)
+    m.ell(0.0, 0.0, 9.0, 9.0, 1.0, 3.0, 0x4d5440)
+    m.ell(0.0, 0.0, 5.6, 5.6, 3.0, 4.0, 0x7c8660)
+    v.push(m.finish(true))
+    // airship boss
+    m = Model.new(150, 86)
+    m.wing(44.0, -20.0, 18.0, 26.0, 14.0, -6.0, 0.0, 5.0, 4.0, 0x4e5866)
+    m.wing(30.0, -34.0, 28.0, 8.0, 11.0, 0.0, 3.0, 6.0, 4.0, 0x6a7686)
+    m.slab(0.0, -38.0, 36.0, 18.0, 9.0, 0.0, 5.0, 9.0, 6.0, 0x8b96a4)
+    m.slab(0.0, -24.0, 14.0, 9.0, 6.0, 0.0, 12.0, 5.0, 3.0, 0x9c3a30)
+    m.ell(0.0, 22.0, 5.0, 8.0, 12.0, 5.0, 0xffb040)
+    m.pair(30.0, 14.0, 6.5, 6.5, 9.0, 3.0, 0x2c3138)
+    m.pair(30.0, 14.0, 3.0, 3.0, 12.0, 3.0, 0xff5030)
+    m.pair(58.0, 2.0, 7.0, 7.0, 4.0, 4.0, 0x2c3138)
+    m.pair(58.0, 2.0, 3.0, 3.0, 8.0, 3.0, 0xffc040)
+    m.wing(14.0, 20.0, 40.0, 1.8, 1.8, 0.0, 9.0, 3.0, 1.4, 0x23282e)
+    m.pair(30.0, -30.0, 5.0, 4.0, 8.0, 2.0, 0x40a0ff)
+    v.push(m.finish(true))
+    // fortress boss
+    m = Model.new(170, 100)
+    m.slab(0.0, -46.0, 40.0, 78.0, 62.0, 0.0, 0.0, 5.0, 6.0, 0x57503f)
+    m.wing(52.0, -34.0, 26.0, 20.0, 17.0, 0.0, 4.0, 5.0, 4.0, 0x777056)
+    m.slab(0.0, -40.0, 32.0, 28.0, 22.0, 0.0, 4.0, 8.0, 5.0, 0x8a8468)
+    m.slab(0.0, -28.0, 6.0, 16.0, 14.0, 0.0, 11.0, 5.0, 3.0, 0xa02c28)
+    m.ell(0.0, 18.0, 8.0, 8.0, 11.0, 6.0, 0xffb840)
+    m.pair(52.0, 6.0, 11.0, 11.0, 8.0, 3.0, 0x33362e)
+    m.pair(52.0, 6.0, 5.5, 5.5, 10.0, 5.0, 0xff5838)
+    m.pair(52.0, -24.0, 8.0, 5.0, 8.0, 2.0, 0x2d302a)
+    m.wing(26.0, 20.0, 47.0, 2.4, 2.4, 0.0, 10.0, 3.0, 1.6, 0x23261f)
+    m.pair(12.0, -36.0, 3.0, 2.0, 14.0, 2.0, 0xffe070)
+    v.push(m.finish(true))
+    // rocket (points up)
+    m = Model.new(8, 16)
+    m.slab(0.0, -7.0, 5.0, 0.6, 1.9, 0.0, 1.0, 2.5, 1.2, 0xc8d0d8)
+    m.wing(2.0, 2.0, 7.0, 0.6, 1.5, 0.4, 0.0, 1.0, 0.8, 0xc03828)
+    v.push(m.finish(true))
+    // pickups
+    m = Model.new(18, 18)
+    m.ell(0.0, 0.0, 7.5, 7.5, 0.0, 3.0, 0xc89020)
+    m.ell(0.0, 0.0, 5.2, 5.2, 2.5, 1.0, 0xffd860)
+    v.push(m.finish(true))
+    m = Model.new(18, 18)
+    m.slab(0.0, -8.0, 8.0, 7.5, 7.5, 0.0, 0.0, 3.0, 2.4, 0x9030a0)
+    m.ell(0.0, 0.0, 4.4, 4.4, 2.0, 3.0, 0xff80ff)
+    v.push(m.finish(true))
+    m = Model.new(18, 18)
+    m.slab(0.0, -8.0, 8.0, 7.5, 7.5, 0.0, 0.0, 3.0, 2.4, 0xd0d4d8)
+    m.slab(0.0, -5.0, 5.0, 1.6, 1.6, 0.0, 3.0, 2.0, 0.8, 0xd02828)
+    m.slab(0.0, -1.6, 1.6, 5.0, 5.0, 0.0, 3.0, 2.0, 0.8, 0xd02828)
+    v.push(m.finish(true))
+    // side pod
+    m = Model.new(12, 20)
+    m.slab(0.0, -8.0, 7.0, 1.4, 3.6, 0.0, 0.0, 4.0, 1.8, 0x7f93a8)
+    m.ell(0.0, 1.0, 1.4, 3.0, 4.0, 1.4, 0xffa040)
+    v.push(m.finish(true))
+    v
+}
+
+/// Whether pixel (x, y) lies in the 32x16 tile diamond.
+pub fn in_diamond(x: i32, y: i32) -> bool {
+    let dx = iabs(2 * x - 31)
+    let dy = iabs(2 * y - 15)
+    dx + dy * 2 <= 32
+}
+pub const G_GRASS: i32 = 0
+pub const G_SAND: i32 = 1
+pub const G_DIRT: i32 = 2
+pub const G_FLOOR: i32 = 3
+pub const G_WATER: i32 = 4
+pub const G_ROAD: i32 = 5
+pub const G_METAL: i32 = 6
+const GCOL: [u32; 7] = [0x4c6a30, 0xb89a62, 0x7a5c3c, 0x8a7864, 0x24506e, 0x5c5c58, 0x4e565c]
+
+priv fn ground() -> Vec<Sprite> {
+    let v: Vec<Sprite> = []
+    for k in 0i32..7 {
+        for n in 0i32..4 {
+            let s = Sprite.new(32, 16)
+            for y in 0i32..16 {
+                for x in 0i32..32 {
+                    if in_diamond(x, y) {
+                        let base = GCOL[ix(k)]
+                        let q = noise(x.to_f32() * 0.28 + 40.0 * n.to_f32(), y.to_f32() * 0.5, 0, (k * 7 + 3).to_u32())
+                        let grain = (hash2(x + n * 50, y, k.to_u32()) & 31).to_i32()
+                        let t = 200 + (q * 70.0).to_i32() + grain
+                        if k == G_FLOOR {
+                            let u = x + 2 * y
+                            let w = 2 * y - x + 64
+                            t = 236 + grain / 2
+                            if u % 16 == 0 || w % 16 == 0 { t = 170 }
+                        }
+                        if k == G_METAL {
+                            t = 240 + grain / 3
+                            if (x + 2 * y) % 32 < 2 || (2 * y - x + 64) % 32 < 2 { t = 150 }
+                        }
+                        if k == G_WATER { t = 210 + (q * 110.0).to_i32() }
+                        let c = shade(base, t)
+                        if k == G_GRASS && grain > 28 { c = shade(0x7a9a48, 256) }
+                        s.set(x, y, c)
+                    }
+                }
+            }
+            v.push(move s)
+        }
+    }
+    v
+}
+
+/// An iso block of height h with brick-like texture. The tile diamond is at the sprite's bottom.
+priv fn block(h: i32, top: u32, side: u32, brick: i32, inset: i32) -> Sprite {
+    let s = Sprite.new(32, 16 + h)
+    for y in 0..16i32 {
+        for x in 0..32i32 {
+            let dx = iabs(2 * x - 31)
+            let dy = iabs(2 * y - 15)
+            if dx + dy * 2 <= 32 - inset * 2 {
+                s.set(x, y, shade(top, 235 + (hash2(x, y, 5) & 31).to_i32()))
+                let low = dx + (iabs(2 * (y + 1) - 15)) * 2 > 32 - inset * 2 && y >= 7
+                if low {
+                    for d in 1..h + 1 {
+                        let left = x < 16
+                        let t: i32 = if left { 200 } else { 132 }
+                        let run: i32 = if left { x } else { 31 - x }
+                        if brick > 0 {
+                            let odd: i32 = (d / brick) % 2
+                            let col: i32 = (run + odd * 4) % 8
+                            if d % brick == 0 || col == 0 { t = t * 3 / 4 }
+                        }
+                        t += (hash2(x, d, 9) & 15).to_i32()
+                        t = t * (300 - d * 60 / h) / 256
+                        s.set(x, y + d, shade(side, t))
+                    }
+                }
+            }
+        }
+    }
+    s
+}
+priv fn panel_on(mut s: Sprite, xa: i32, xb: i32, lo: i32, hi: i32, h: i32, col: u32) {
+    // paints a rectangle on both visible faces; run is 0 at the outer corner
+    for x in 0..32i32 {
+        let left = x < 16
+        let run: i32 = if left { x } else { 31 - x }
+        if run >= xa && run < xb {
+            let edge = 8 + run / 2
+            for d in lo..hi { s.set(x, edge + h - d, shade(col, if left { 256 } else { 170 })) }
+        }
+    }
+}
+priv fn objs() -> Vec<Sprite> {
+    let v: Vec<Sprite> = []
+    v.push(Sprite.new(1, 1))
+    v.push(block(24, 0xc0ac8c, 0xb49a78, 6, 0))
+    let w = block(24, 0xc0ac8c, 0xb49a78, 6, 0)
+    panel_on(mut w, 4, 13, 9, 19, 24, 0x5a8aa0)
+    panel_on(mut w, 8, 9, 9, 19, 24, 0x6a5438)
+    panel_on(mut w, 4, 13, 8, 9, 24, 0x6a5438)
+    v.push(move w)
+    let d = block(24, 0x8c6a42, 0x9a7a50, 0, 0)
+    panel_on(mut d, 3, 14, 0, 20, 24, 0x5e3c20)
+    panel_on(mut d, 11, 13, 8, 10, 24, 0xe0c060)
+    v.push(move d)
+    // tree
+    let m = Model.new(44, 58)
+    m.limb(0.0, 26.0, 0.0, 1.0, 2.0, 0.0, 2.2, 0x6a4a2c)
+    m.ell(0.0, -2.0, 15.0, 12.0, 4.0, 9.0, 0x2f5a24)
+    m.ell(-9.0, 1.0, 10.0, 8.0, 8.0, 7.0, 0x3a6a2a)
+    m.ell(9.0, 2.0, 10.0, 8.0, 8.0, 7.0, 0x2c5222)
+    m.ell(-3.0, -11.0, 11.0, 9.0, 10.0, 7.0, 0x4a7e34)
+    m.ell(6.0, -8.0, 8.0, 7.0, 12.0, 6.0, 0x3f722e)
+    let t = m.finish(true)
+    leafy(mut t, 21)
+    v.push(move t)
+    let c = block(12, 0xa07c48, 0x8c6838, 0, 3)
+    panel_on(mut c, 4, 15, 5, 7, 12, 0x5e4220)
+    v.push(move c)
+    // sandbags
+    m = Model.new(32, 24)
+    for r in 0i32..2 {
+        for k in 0i32..4 {
+            let kx = k.to_f32() * 6.4 - 9.6 + r.to_f32() * 1.6
+            m.ell(kx, 6.0 - r.to_f32() * 5.0, 4.2, 3.2, r.to_f32() * 2.0, 3.0, 0xa89468)
+        }
+    }
+    v.push(m.finish(true))
+    // rock
+    m = Model.new(34, 34)
+    m.ell(0.0, 3.0, 14.0, 11.0, 0.0, 8.0, 0x7c7668)
+    m.ell(-4.0, -4.0, 9.0, 9.0, 4.0, 7.0, 0x8c8676)
+    m.ell(6.0, 6.0, 8.0, 7.0, 4.0, 6.0, 0x6c675a)
+    let rk = m.finish(true)
+    leafy(mut rk, 12)
+    v.push(move rk)
+    // bush
+    m = Model.new(32, 24)
+    m.ell(-6.0, 3.0, 8.0, 6.0, 0.0, 6.0, 0x4a7030)
+    m.ell(6.0, 4.0, 8.0, 6.0, 1.0, 6.0, 0x42682c)
+    m.ell(0.0, -2.0, 9.0, 7.0, 3.0, 6.0, 0x5a8238)
+    let b = m.finish(false)
+    leafy(mut b, 33)
+    v.push(move b)
+    // rubble
+    m = Model.new(32, 18)
+    for k in 0i32..12 {
+        let hx = (hash2(k, 1, 3) % 24).to_f32() - 12.0
+        let hy = (hash2(k, 2, 3) % 9).to_f32() - 4.0
+        m.ell(hx, hy + 1.0, 3.0, 2.0, 0.0, 2.4, if k % 3 == 0 { 0x8c7a60 } else { 0x6e6252 })
+    }
+    v.push(m.finish(true))
+    // fuel barrel
+    m = Model.new(18, 26)
+    m.slab(0.0, -8.0, 9.0, 6.0, 6.0, 0.0, 0.0, 5.0, 5.0, 0xb03a26)
+    m.ell(0.0, -8.0, 6.0, 3.0, 4.0, 1.0, 0xd05a3a)
+    m.slab(0.0, -1.0, 2.0, 6.0, 6.0, 0.0, 0.4, 5.0, 5.0, 0xe0c040)
+    v.push(m.finish(true))
+    v
+}
+priv fn leafy(mut s: Sprite, seed: u32) {
+    for i in 0..s.px.len() {
+        let p = s.px[i]
+        if p != 0 {
+            let h = (hash2((i % 61).to_i32(), (i / 61).to_i32(), seed) & 127).to_i32()
+            s.px[i] = shade(p & 0xffffff, 190 + h) | 0xff000000
+        }
+    }
+}
+
+/// uniform, vest, helmet, skin
+const TEAM: [u32; 16] = [
+    0x56703e, 0x3c4a34, 0x4a5a3a, 0xd8a078,
+    0x7a4a3c, 0x4a2a28, 0x5c2c28, 0xc89070,
+    0x4c6488, 0x35445c, 0x3c5274, 0xd0a080,
+    0x33363c, 0x1c1e22, 0x24262a, 0xc89878,
+]
+priv fn man(team: i32, pose: i32, d: i32) -> Sprite {
+    let uni = TEAM[ix(team * 4)]
+    let vest = TEAM[ix(team * 4 + 1)]
+    let helm = TEAM[ix(team * 4 + 2)]
+    let skin = TEAM[ix(team * 4 + 3)]
+    let m = Model.new(36, 38)
+    if pose == P_DEAD {
+        m.ell(0.0, 12.0, 11.0, 5.0, -4.0, 1.0, 0x7a1010)
+        m.limb(-9.0, 9.0, 0.0, -2.0, 11.0, 0.0, 2.2, uni)
+        m.limb(-8.0, 13.0, 0.0, -2.0, 12.0, 0.0, 2.2, uni)
+        m.ell(2.0, 11.0, 6.0, 3.6, 2.0, 3.0, vest)
+        m.ell(10.0, 10.0, 3.0, 2.8, 2.0, 3.0, helm)
+        m.limb(3.0, 13.0, 2.0, 8.0, 15.0, 2.0, 1.4, uni)
+        return m.finish(true)
+    }
+    // forward and sideways on the ground plane, projected to the screen
+    let gx = DIRX[ix(d)].to_f32()
+    let gy = DIRY[ix(d)].to_f32()
+    let n = (gx * gx + gy * gy).sqrt()
+    gx /= n
+    gy /= n
+    let fx = (gx - gy) * 0.9
+    let fy = (gx + gy) * 0.45
+    let sx = (0.0 - gy - gx) * 0.9
+    let sy = (gx - gy) * 0.45
+    let fz = (gx + gy) * 1.4
+    let sz = (gx - gy) * 1.4
+    let low = pose == P_CROUCH
+    let hip = if low { 9.0 } else { 5.0f32 }
+    let step = if pose == P_WALK_A { 3.2 } else if pose == P_WALK_B { -3.2 } else { 0.0f32 }
+    let foot: f32 = 15.0
+    // legs
+    if low {
+        m.limb(sx * 2.0, hip + sy * 2.0, sz * 2.0, sx * 2.0 + fx * 4.0, 11.0 + sy * 2.0 + fy * 4.0, sz * 2.0 + fz * 4.0, 2.0, uni)
+        m.limb(sx * 2.0 + fx * 4.0, 11.0 + sy * 2.0 + fy * 4.0, sz * 2.0 + fz * 4.0, sx * 2.0 + fx * 3.0, foot + sy * 2.0 + fy * 3.0, sz * 2.0, 1.7, 0x2c2620)
+        m.limb(0.0 - sx * 2.0, hip - sy * 2.0, 0.0 - sz * 2.0, 0.0 - sx * 2.0 - fx * 3.0, foot - sy * 2.0 - fy * 3.0, 0.0 - sz * 2.0, 1.9, uni)
+    } else {
+        m.limb(sx * 1.8, hip + sy * 1.8, sz * 1.8, sx * 1.8 + fx * step, foot - 2.0 + sy * 1.8 + fy * step, sz * 1.8, 1.9, uni)
+        m.limb(0.0 - sx * 1.8, hip - sy * 1.8, 0.0 - sz * 1.8, 0.0 - sx * 1.8 - fx * step, foot - 2.0 - sy * 1.8 - fy * step, 0.0 - sz * 1.8, 1.9, uni)
+        m.ell(sx * 1.8 + fx * (step + 0.8), foot + sy * 1.8 + fy * step, 2.2, 1.6, sz * 1.8 + 1.0, 1.6, 0x2c2620)
+        m.ell(0.0 - sx * 1.8 - fx * (step - 0.8), foot - sy * 1.8 - fy * step, 2.2, 1.6, 0.0 - sz * 1.8 + 1.0, 1.6, 0x2c2620)
+    }
+    // torso
+    let ty = hip - 5.0
+    m.ell(0.0, ty + 1.0, 4.2, 5.8, 1.0, 4.0, uni)
+    m.ell(fx * 0.6, ty, 4.0, 4.6, 2.0 + fz * 0.6, 3.6, vest)
+    m.ell(0.0 - fx * 3.4, ty - fy * 3.4, 2.8, 3.6, 1.0 - fz * 3.4, 3.0, shade(uni, 190))
+    // head
+    let hy = ty - 8.0
+    m.ell(fx * 0.8, hy + 1.0, 2.7, 3.0, 4.0 + fz * 0.8, 3.0, skin)
+    m.ell(0.0 - fx * 0.4, hy - 0.8, 3.4, 2.8, 5.0 - fz * 1.6, 3.2, helm)
+    // rifle and arms
+    let ry = ty - 1.0
+    let bx = sx * 1.6
+    let by = ry + sy * 1.6
+    let bz = 4.0 + sz * 2.0
+    m.limb(bx - fx * 2.0, by - fy * 2.0, bz - fz * 2.0, bx + fx * 9.5, by + fy * 9.5, bz + fz * 6.0, 0.9, 0x26282a)
+    m.limb(bx - fx * 2.5, by - fy * 2.5 + 0.6, bz, bx + fx * 2.0, by + fy * 2.0 + 0.6, bz + fz * 1.5, 1.2, 0x4a3a28)
+    m.limb(sx * 4.0, ry - 1.0 + sy * 4.0, sz * 3.0 + 2.0, bx + fx * 2.0, by + fy * 2.0, bz + 0.5, 1.5, uni)
+    m.limb(0.0 - sx * 4.0, ry - 1.0 - sy * 4.0, 2.0 - sz * 3.0, bx + fx * 5.0, by + fy * 5.0, bz + fz * 3.0, 1.4, uni)
+    m.ell(bx + fx * 5.2, by + fy * 5.2, 1.2, 1.2, bz + fz * 3.4, 1.4, skin)
+    m.finish(true)
+}
+
+pub const SECT: i32 = 52
+pub const SECT_H: i32 = 46
+/// The painted island: 8x6 sectors with noise-bent coasts and relief shading.
+priv fn paint_map() -> Sprite {
+    let w = SECT * 8
+    let h = SECT_H * 6
+    let s = Sprite.new(w, h)
+    let hs = Vec.filled<f32>(ix(w * h), 0.0)
+    for y in 0..h {
+        for x in 0..w {
+            let u = x.to_f32() / SECT.to_f32() - 0.5
+            let v = y.to_f32() / SECT_H.to_f32() - 0.5
+            let land = land_at(u, v)
+            let n = fbm(x.to_f32() / 22.0, y.to_f32() / 22.0, 0, 77)
+            hs[ix(y * w + x)] = land * 1.05 + (n - 0.5) * 0.9 - 0.42
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let q = hs[ix(y * w + x)]
+            let sx = iclamp(x / SECT, 0, 7)
+            let sy = iclamp(y / SECT_H, 0, 5)
+            let jx = iclamp((x.to_f32() / SECT.to_f32() + (noise(x.to_f32() / 9.0, y.to_f32() / 9.0, 0, 5) - 0.5) * 0.6).to_i32(), 0, 7)
+            let jy = iclamp((y.to_f32() / SECT_H.to_f32() + (noise(x.to_f32() / 9.0, y.to_f32() / 9.0, 0, 6) - 0.5) * 0.6).to_i32(), 0, 5)
+            let k = SECTOR_MAP[ix(jy * 8 + jx)]
+            if k == 126 { k = SECTOR_MAP[ix(sy * 8 + sx)] }
+            let c: u32 = 0
+            if q < 0.0 {
+                let dz = (0.0 - q).min(0.6)
+                c = mix(0x3f8a9a, 0x123850, (dz * 420.0).to_i32())
+                if q > -0.03 { c = 0x9cc8c0 }
+            } else {
+                let z0 = if x > 0 && y > 0 { hs[ix((y - 1) * w + x - 1)] } else { q }
+                let base: u32 = if k == 100 || k == 109 { 0xb4945c } else if k == 106 { 0x3e6430 } else { 0x6a8040 }
+                if k == 100 && q > 0.7 { base = 0x9a7848 }
+                if q < 0.07 { base = 0xd8c48c }
+                let li = 236 + ((q - z0) * 1500.0).to_i32()
+                c = shade(base, iclamp(li + (hash2(x, y, 3) & 15).to_i32(), 130, 340))
+            }
+            s.set(x, y, c)
+        }
+    }
+    s
+}
+priv fn is_land(x: i32, y: i32) -> f32 {
+    if x < 0 || y < 0 || x > 7 || y > 5 { 0.0 } else if SECTOR_MAP[ix(y * 8 + x)] == 126 { 0.0 } else { 1.0 }
+}
+priv fn land_at(u: f32, v: f32) -> f32 {
+    let fx = u.floor()
+    let fy = v.floor()
+    let a = u - fx
+    let b = v - fy
+    let i = fx.to_i32()
+    let j = fy.to_i32()
+    let p = is_land(i, j) * (1.0 - a) + is_land(i + 1, j) * a
+    let q = is_land(i, j + 1) * (1.0 - a) + is_land(i + 1, j + 1) * a
+    p * (1.0 - b) + q * b
+}
+
+pub fn Art.new() -> Art {
+    let men: Vec<Sprite> = []
+    for t in 0i32..4 {
+        for p in 0i32..5 {
+            for d in 0i32..8 { men.push(man(t, p, d)) }
+        }
+    }
+    Art { ships: ships(), ground: ground(), objs: objs(), men, map: paint_map() }
+}

@@ -1,0 +1,190 @@
+namespace iron
+
+pub const SFX_SHOT: i32 = 0
+pub const SFX_BOOM: i32 = 1
+pub const SFX_HIT: i32 = 2
+pub const SFX_CLICK: i32 = 3
+pub const SFX_CASH: i32 = 4
+pub const SFX_ALARM: i32 = 5
+pub const SFX_LASER: i32 = 6
+pub const SFX_POWER: i32 = 7
+pub const SFX_RIFLE: i32 = 8
+pub const SFX_STEP: i32 = 9
+pub const SFX_HURT: i32 = 10
+pub const SFX_BIGBOOM: i32 = 11
+pub const SFX_RELOAD: i32 = 12
+pub const SFX_ROCKET: i32 = 13
+
+/// wave: 0 square, 1 saw, 2 triangle, 3 noise
+@derive(Copy)
+struct Voice { wave: i32, ph: f32, step: f32, slide: f32, amp: f32, dec: f32, lp: f32, st: f32, noise: u32 }
+
+pub struct Synth {
+    v: Vec<Voice>
+    next: u64
+    pub song: i32
+    pos: i32
+    left: i32
+    pub music: bool
+    echo: Vec<f32>
+    ei: u64
+    pub out: Vec<i16>
+}
+
+const RATE: f32 = 22050.0
+
+pub fn Synth.new() -> Synth {
+    let z = Voice { wave: 0, ph: 0.0, step: 0.0, slide: 1.0, amp: 0.0, dec: 1.0, lp: 1.0, st: 0.0, noise: 1 }
+    Synth { v: Vec.filled<Voice>(20, z), next: 0, song: -1, pos: 0, left: 0, music: true, echo: Vec.filled<f32>(6600, 0.0), ei: 0, out: [] }
+}
+/// `dec` is seconds to fall to about a third; `slide` is the pitch factor per second.
+fn Synth.on(mut s: Synth, slot: u64, wave: i32, hz: f32, amp: f32, dec: f32, slide: f32, lp: f32) {
+    s.v[slot] = Voice { wave, ph: 0.0, step: hz / RATE, slide: slide.pow(1.0 / RATE), amp, dec: (-1.0 / (dec * RATE)).exp(), lp, st: 0.0, noise: 0x1234567 }
+}
+fn Synth.fx(mut s: Synth, wave: i32, hz: f32, amp: f32, dec: f32, slide: f32, lp: f32) {
+    let k = 6 + s.next % 14
+    s.next += 1
+    s.on(k, wave, hz, amp, dec, slide, lp)
+}
+pub fn Synth.play(mut s: Synth, k: i32) {
+    if k == SFX_SHOT { s.fx(0, 880.0, 0.05, 0.03, 0.001, 0.5) }
+    if k == SFX_LASER { s.fx(1, 1400.0, 0.05, 0.05, 0.002, 0.6) }
+    if k == SFX_BOOM {
+        s.fx(3, 5000.0, 0.26, 0.12, 0.05, 0.16)
+        s.fx(2, 130.0, 0.30, 0.10, 0.02, 1.0)
+    }
+    if k == SFX_BIGBOOM {
+        s.fx(3, 4200.0, 0.42, 0.45, 0.2, 0.10)
+        s.fx(2, 90.0, 0.42, 0.35, 0.1, 1.0)
+        s.fx(3, 9000.0, 0.16, 0.10, 0.1, 0.4)
+    }
+    if k == SFX_HIT { s.fx(3, 9000.0, 0.09, 0.025, 0.1, 0.5) }
+    if k == SFX_CLICK { s.fx(0, 620.0, 0.05, 0.015, 1.0, 0.4) }
+    if k == SFX_CASH {
+        s.fx(0, 988.0, 0.07, 0.05, 1.0, 0.5)
+        s.fx(0, 1319.0, 0.07, 0.16, 1.0, 0.5)
+    }
+    if k == SFX_ALARM {
+        s.fx(1, 440.0, 0.12, 0.35, 2.2, 0.3)
+        s.fx(1, 443.0, 0.12, 0.35, 2.2, 0.3)
+    }
+    if k == SFX_POWER {
+        s.fx(2, 520.0, 0.20, 0.18, 6.0, 1.0)
+        s.fx(0, 260.0, 0.05, 0.18, 6.0, 0.4)
+    }
+    if k == SFX_RIFLE {
+        s.fx(3, 11000.0, 0.34, 0.035, 0.02, 0.55)
+        s.fx(3, 3500.0, 0.22, 0.14, 0.05, 0.18)
+        s.fx(2, 170.0, 0.26, 0.04, 0.01, 1.0)
+    }
+    if k == SFX_STEP { s.fx(3, 2600.0, 0.05, 0.018, 0.1, 0.25) }
+    if k == SFX_HURT { s.fx(1, 210.0, 0.16, 0.09, 0.15, 0.25) }
+    if k == SFX_RELOAD {
+        s.fx(3, 7000.0, 0.10, 0.012, 0.5, 0.6)
+        s.fx(0, 190.0, 0.05, 0.03, 0.5, 0.4)
+    }
+    if k == SFX_ROCKET { s.fx(3, 1800.0, 0.14, 0.22, 4.0, 0.3) }
+}
+
+fn hz(note: i32) -> f32 { 440.0 * (((note - 69).to_f32()) / 12.0).exp2() }
+
+// Songs: chord roots per bar, the scale third, a bass rhythm, a lead line in scale steps (99 rests).
+const ROOTS: [i32; 32] = [
+    45, 45, 41, 43, 45, 45, 48, 43,
+    50, 50, 46, 48, 50, 53, 48, 45,
+    40, 40, 43, 38, 40, 40, 36, 38,
+    38, 38, 41, 36, 38, 45, 34, 36,
+]
+const MINOR: [i32; 32] = [
+    1, 1, 0, 0, 1, 1, 0, 0,
+    1, 1, 0, 0, 1, 0, 0, 1,
+    1, 1, 0, 0, 1, 1, 0, 0,
+    1, 1, 0, 0, 1, 1, 0, 0,
+]
+const BASS: [u8; 64] = b"x..x..x.x..x..x.x.xxx.xxx.xxx.xxx.......x.....x.x...x...x...x.x."
+const KICK: [u8; 64] = b"x.......x.x.....x...x...x...x.x.x...............x..x..x.x..x..x."
+const SNAR: [u8; 64] = b"....x.......x.......x.......x..x............x.......x..x....x..x"
+const HATS: [u8; 64] = b"x.x.x.x.x.x.x.xxx.xxx.xxx.xxx.xxx...x...x...x...x.x.x.x.x.x.x.x."
+const LEAD: [i32; 64] = [
+    12, 99, 99, 15, 99, 14, 99, 12, 99, 99, 7, 99, 10, 99, 99, 99,
+    12, 15, 19, 99, 17, 99, 15, 14, 12, 99, 19, 99, 22, 19, 17, 15,
+    0, 99, 99, 99, 99, 99, 3, 99, 99, 99, 99, 99, 7, 99, 6, 99,
+    12, 99, 12, 99, 10, 99, 12, 99, 15, 99, 14, 99, 10, 99, 7, 99,
+]
+/// Samples per sixteenth.
+const SPEED: [i32; 4] = [2900, 2250, 3900, 2500]
+
+fn Synth.row(mut s: Synth) {
+    let k = s.song
+    let step = s.pos % 16
+    let bar = s.pos / 16 % 8
+    let r = ROOTS[ix(k * 8 + bar)]
+    let third: i32 = if MINOR[ix(k * 8 + bar)] == 1 { 3 } else { 4 }
+    let p = ix(k * 16 + step)
+    if BASS[p] == 'x' { s.on(0, 1, hz(r - 12 + if step % 8 == 6 { 12 } else { 0 }), 0.17, 0.16, 1.0, 0.13) }
+    let arp: i32 = match step % 4 { 0 => 0, 1 => third, 2 => 7, _ => 12 }
+    if k != 2 || step % 4 == 0 { s.on(1, 0, hz(r + 12 + arp), if k == 1 { 0.045 } else { 0.035 }, 0.09, 1.0, 0.35) }
+    let l = LEAD[p]
+    let phrase = s.pos / 128 % 4
+    if l < 99 && (phrase != 0 || k == 0) && (bar % 2 == 0 || phrase > 1) {
+        let n = r + l + if phrase == 3 { 12 } else { 0 }
+        s.on(2, if k == 2 { 2 } else { 0 }, hz(n), if k == 2 { 0.12 } else { 0.06 }, if k == 2 { 0.7 } else { 0.22 }, 1.0, 0.4)
+    }
+    if KICK[p] == 'x' { s.on(3, 2, 150.0, 0.36, 0.07, 0.002, 1.0) }
+    if SNAR[p] == 'x' { s.on(4, 3, 7000.0, 0.13, 0.06, 0.5, 0.45) }
+    if HATS[p] == 'x' { s.on(5, 3, 11025.0, 0.03, if step % 4 == 2 { 0.05 } else { 0.015 }, 1.0, 0.95) }
+    s.pos += 1
+}
+pub fn Synth.set_song(mut s: Synth, k: i32) {
+    if s.song == k { return }
+    s.song = k
+    s.pos = 0
+    s.left = 0
+}
+@overflow(wrap)
+fn lfsr(x: u32) -> u32 { x * 1664525 + 1013904223 }
+
+/// Renders n samples into `out`.
+pub fn Synth.render(mut s: Synth, n: i32) {
+    s.out.clear()
+    for _ in 0..n {
+        if s.music && s.song >= 0 {
+            if s.left <= 0 {
+                s.row()
+                s.left = SPEED[ix(s.song)]
+            }
+            s.left -= 1
+        }
+        let dry: f32 = 0.0
+        let wet: f32 = 0.0
+        for i in 0..s.v.len() {
+            let v = s.v[i]
+            if v.amp > 0.0004 {
+                let o: f32 = 0.0
+                v.ph += v.step
+                if v.ph >= 1.0 {
+                    v.ph -= v.ph.floor()
+                    v.noise = lfsr(v.noise)
+                }
+                if v.wave == 0 { o = if v.ph < 0.5 { 1.0 } else { -1.0 } }
+                if v.wave == 1 { o = v.ph * 2.0 - 1.0 }
+                if v.wave == 2 { o = (v.ph * 4.0 - 2.0).abs() - 1.0 }
+                if v.wave == 3 { o = ((v.noise >> 16) & 0xffff).to_f32() / 32768.0 - 1.0 }
+                v.st += (o - v.st) * v.lp
+                let y = v.st * v.amp
+                v.amp *= v.dec
+                v.step *= v.slide
+                s.v[i] = v
+                dry += y
+                if i == 1 || i == 2 { wet += y }
+            }
+        }
+        let e = s.echo[s.ei]
+        s.echo[s.ei] = wet + e * 0.42
+        s.ei = (s.ei + 1) % 6600
+        let x = dry + e * 0.5
+        // soft clip
+        let y = x / (1.0 + x.abs() * 0.6)
+        s.out.push((y.max(-0.98).min(0.98) * 30000.0).to_i32().to_i16())
+    }
+}

@@ -1,0 +1,392 @@
+namespace iron
+
+pub const M_TITLE: i32 = 0
+pub const M_MAP: i32 = 1
+pub const M_HANGAR: i32 = 2
+pub const M_ARMORY: i32 = 3
+pub const M_HIRE: i32 = 4
+pub const M_BRIEF: i32 = 5
+pub const M_AIR: i32 = 6
+pub const M_GROUND: i32 = 7
+pub const M_REPORT: i32 = 8
+pub const M_LOST: i32 = 9
+pub const M_WON: i32 = 10
+pub const M_HELP: i32 = 11
+
+/// 0 for hire, 1 on the payroll, 2 dead
+@derive(Copy)
+pub struct Merc {
+    pub state: i32
+    pub sec: i32
+    pub hp: i32
+    pub maxhp: i32
+    pub agi: i32
+    pub mrk: i32
+    pub med: i32
+    pub lvl: i32
+    pub xp: i32
+    pub wpn: i32
+    pub armor: i32
+    pub gren: i32
+    pub kits: i32
+    pub kills: i32
+}
+
+@derive(Copy)
+pub struct Sector {
+    /// 0 enemy, 1 player
+    pub own: i32
+    pub foes: i32
+    pub militia: i32
+    pub seen: i32
+}
+
+@derive(Copy)
+pub struct Ship {
+    pub gun: i32
+    pub gun_lv: i32
+    pub pod: i32
+    pub shield: i32
+    pub gen: i32
+    pub armor: i32
+    /// Hull left, in percent.
+    pub hull: i32
+    pub bombs: i32
+}
+
+/// What the next battle is about.
+@derive(Copy)
+pub struct Op {
+    pub sec: i32
+    pub from: i32
+    /// 0 assault, 1 defence, 2 air raid interception
+    pub kind: i32
+    pub foes: i32
+    pub alert: i32
+    pub by_air: i32
+}
+
+pub struct Game {
+    pub mode: i32
+    pub back: i32
+    pub rng: Rng
+    pub t: i32
+    pub cash: i32
+    /// Hours since landing.
+    pub hour: i32
+    pub level: i32
+    pub mercs: Vec<Merc>
+    pub sect: Vec<Sector>
+    pub ship: Ship
+    /// Spare weapons by type.
+    pub guns: Vec<i32>
+    pub op: Op
+    pub sel: i32
+    pub pick: i32
+    pub log: Vec<str>
+    pub report: Vec<str>
+    pub title: str
+    pub air: Air
+    pub tac: Tac
+    pub snd: Vec<i32>
+    pub kills: i32
+    pub battles: i32
+    pub has_save: bool
+    pub want_save: bool
+    pub quit: bool
+    pub bot: i32
+    pub bot_wait: i32
+    /// Skips drawing battles during fast playtests.
+    pub blind: bool
+}
+
+pub const HOME: i32 = 16
+pub const CAPITAL: i32 = 31
+
+pub fn new_merc(i: i32) -> Merc {
+    let d = MERCS[ix(i)]
+    Merc { state: 0, sec: HOME, hp: d.hp, maxhp: d.hp, agi: d.agi, mrk: d.mrk, med: d.med, lvl: d.lvl, xp: 0, wpn: d.wpn, armor: if d.lvl > 3 { 1 } else { 0 }, gren: 1, kits: if d.med > 60 { 3 } else { 1 }, kills: 0 }
+}
+pub fn dist_home(s: i32) -> i32 { iabs(s % 8 - HOME % 8) + iabs(s / 8 - HOME / 8) }
+
+pub fn Game.new(seed: u32) -> Game {
+    Game {
+        mode: M_TITLE, back: M_MAP, rng: Rng.new(seed), t: 0, cash: 0, hour: 0, level: 1,
+        mercs: [], sect: [], ship: Ship { gun: 0, gun_lv: 1, pod: 0, shield: 1, gen: 1, armor: 1, hull: 100, bombs: 2 },
+        guns: Vec.filled<i32>(8, 0), op: Op { sec: 0, from: 0, kind: 0, foes: 0, alert: 0, by_air: 0 },
+        sel: HOME, pick: -1, log: [], report: [], title: "", air: Air.new(), tac: Tac.new(), snd: [],
+        kills: 0, battles: 0, has_save: false, want_save: false, quit: false, bot: 0, bot_wait: 0, blind: false,
+    }
+}
+
+/// A fresh campaign; level 0 easy, 1 normal, 2 hard.
+pub fn Game.start(mut g: Game, level: i32) {
+    g.level = level
+    g.cash = 7000 - level * 1500
+    g.hour = 8
+    g.mercs = []
+    for i in 0..NM { g.mercs.push(new_merc(i)) }
+    g.sect = []
+    for s in 0i32..48 {
+        let k = sector_kind(s)
+        let d = dist_home(s)
+        let foes: i32 = 3 + d / 2 + level
+        if k == 's' || k == 'a' { foes += 2 }
+        if k == 't' || k == 'm' { foes += 1 }
+        if k == 'C' { foes = 10 + level * 3 }
+        if d <= 1 { foes = 3 }
+        foes += g.rng.below(2)
+        if k == '~' || k == 'H' { foes = 0 }
+        g.sect.push(Sector { own: if k == 'H' { 1 } else { 0 }, foes, militia: if k == 'H' { 4 } else { 0 }, seen: if d <= 1 { 1 } else { 0 } })
+    }
+    g.ship = Ship { gun: 0, gun_lv: 1, pod: 0, shield: 1, gen: 1, armor: 1, hull: 100, bombs: 2 }
+    g.guns = Vec.filled<i32>(8, 0)
+    g.sel = HOME
+    g.pick = -1
+    g.kills = 0
+    g.battles = 0
+    g.log = []
+    g.say("The gunship is on the beach. Hire a team and take the island back.")
+    g.mode = M_MAP
+}
+
+pub fn Game.say(mut g: Game, s: str) {
+    g.log.push(s.clone())
+    if g.log.len() > 7 { let _ = try g.log.remove(0) }
+}
+pub fn Game.sfx(mut g: Game, k: i32) { if g.snd.len() < 8 { g.snd.push(k) } }
+
+pub fn day(h: i32) -> i32 { h / 24 + 1 }
+pub fn is_night(h: i32) -> bool { h % 24 < 6 || h % 24 >= 20 }
+
+pub fn neighbours(s: i32) -> Vec<i32> {
+    let v: Vec<i32> = []
+    let x = s % 8
+    let y = s / 8
+    if x > 0 { v.push(s - 1) }
+    if x < 7 { v.push(s + 1) }
+    if y > 0 { v.push(s - 8) }
+    if y < 5 { v.push(s + 8) }
+    let out: Vec<i32> = []
+    for n in v {
+        if sector_kind(n) != '~' { out.push(n) }
+    }
+    out
+}
+/// Living hired mercs in a sector.
+pub fn Game.squad(g: Game, s: i32) -> Vec<i32> {
+    let v: Vec<i32> = []
+    for i in 0..g.mercs.len() {
+        let m = g.mercs[i]
+        if m.state == 1 && m.sec == s { v.push(i.to_i32()) }
+    }
+    v
+}
+pub fn Game.team_size(g: Game) -> i32 {
+    let n: i32 = 0
+    for m in g.mercs { if m.state == 1 { n += 1 } }
+    n
+}
+pub fn Game.payroll(g: Game) -> i32 {
+    let n: i32 = 0
+    for i in 0..g.mercs.len() { if g.mercs[i].state == 1 { n += MERCS[i].pay } }
+    n
+}
+pub fn Game.income(g: Game) -> i32 {
+    let n: i32 = 0
+    for s in 0i32..48 { if g.sect[ix(s)].own == 1 { n += sector_income(s) } }
+    n
+}
+pub fn Game.held(g: Game) -> i32 {
+    let n: i32 = 0
+    for s in g.sect { if s.own == 1 { n += 1 } }
+    n
+}
+/// Enemy missile sites in this sector or beside it.
+pub fn Game.sam_cover(g: Game, s: i32) -> i32 {
+    let n: i32 = 0
+    for k in 0i32..48 {
+        if sector_kind(k) == 's' && g.sect[ix(k)].own == 0 {
+            if iabs(k % 8 - s % 8) <= 1 && iabs(k / 8 - s / 8) <= 1 { n += 1 }
+        }
+    }
+    n
+}
+
+/// Shares xp and raises levels.
+pub fn Game.give_xp(mut g: Game, i: i32, n: i32) {
+    let k = ix(i)
+    g.mercs[k].xp += n
+    while g.mercs[k].lvl < 9 && g.mercs[k].xp >= 60 + g.mercs[k].lvl * 45 {
+        g.mercs[k].xp -= 60 + g.mercs[k].lvl * 45
+        g.mercs[k].lvl += 1
+        g.mercs[k].mrk = imin(g.mercs[k].mrk + 3, 99)
+        g.mercs[k].agi = imin(g.mercs[k].agi + 2, 99)
+        g.mercs[k].maxhp = imin(g.mercs[k].maxhp + 3, 120)
+        let line = "${MERC_NICKS[k]} is now level ${g.mercs[k].lvl}."
+        g.report.push(move line)
+    }
+}
+
+/// Resolves a fight nobody plays: returns true when the defenders hold.
+pub fn auto_defend(mut r: Rng, foes: i32, militia: i32) -> (bool, i32) {
+    let a = foes
+    let d = militia
+    while a > 0 && d > 0 { if r.chance(54) { a -= 1 } else { d -= 1 } }
+    (d > 0, d)
+}
+
+/// Advances the clock an hour at a time; stops early when a battle needs the player.
+pub fn Game.pass(mut g: Game, hours: i32) {
+    for _ in 0..hours {
+        g.hour += 1
+        g.hourly()
+        if g.hour % 24 == 0 { g.daily() }
+        if g.mode == M_BRIEF || g.mode == M_LOST { return }
+    }
+}
+fn Game.hourly(mut g: Game) {
+    for i in 0..g.mercs.len() {
+        let m = g.mercs[i]
+        if m.state == 1 && m.hp < m.maxhp && g.hour % 2 == 0 {
+            let doc: i32 = 0
+            for o in g.mercs { if o.state == 1 && o.sec == m.sec { doc = imax(doc, o.med) } }
+            let own = g.sect[ix(m.sec)].own
+            g.mercs[i].hp = imin(m.maxhp, m.hp + 1 + doc / 25 + own)
+        }
+    }
+    if g.ship.hull < 100 && g.hour % 2 == 0 { g.ship.hull += 1 }
+    if g.hour % 12 == 6 { g.enemy_turn() }
+}
+fn Game.daily(mut g: Game) {
+    let pay = g.payroll()
+    let inc = g.income()
+    g.cash += inc - pay
+    g.say("Day ${day(g.hour)}: income +$$$inc, payroll -$$$pay.")
+    if g.cash < 0 {
+        // the most expensive soldier leaves first
+        let worst: i32 = -1
+        let top: i32 = -1
+        for i in 0..NM {
+            if g.mercs[ix(i)].state == 1 && MERCS[ix(i)].pay > top {
+                top = MERCS[ix(i)].pay
+                worst = i
+            }
+        }
+        if worst >= 0 {
+            g.mercs[ix(worst)].state = 0
+            g.mercs[ix(worst)].sec = HOME
+            g.say("${MERC_NICKS[ix(worst)]} was not paid and has walked out.")
+        }
+        g.cash = 0
+    }
+    if g.rng.chance(40) {
+        for s in 0i32..48 {
+            if g.sect[ix(s)].own == 0 && sector_kind(s) != '~' && g.sect[ix(s)].foes < 9 && g.rng.chance(18) { g.sect[ix(s)].foes += 1 }
+        }
+    }
+    if g.sect[ix(CAPITAL)].own == 0 { g.sect[ix(CAPITAL)].foes = imax(g.sect[ix(CAPITAL)].foes, imin(g.sect[ix(CAPITAL)].foes + 3, 10 + g.level * 3)) }
+    g.check_lost()
+}
+pub fn Game.check_lost(mut g: Game) {
+    if g.team_size() > 0 { return }
+    let cheapest: i32 = 999999
+    for i in 0..NM { if g.mercs[ix(i)].state == 0 { cheapest = imin(cheapest, MERCS[ix(i)].pay * 3) } }
+    if g.held() == 0 || (g.cash < cheapest && g.income() == 0) { g.mode = M_LOST }
+}
+/// The regime's move: reinforce, counter-attack, or raid from the air.
+fn Game.enemy_turn(mut g: Game) {
+    let odds = 8 + g.held() * 2 + g.level * 7 + imin(day(g.hour) / 2, 8)
+    if day(g.hour) < 4 - g.level || !g.rng.chance(odds) { return }
+    if g.rng.chance(30) {
+        let v: Vec<i32> = []
+        for s in 0i32..48 { if g.sect[ix(s)].own == 1 && sector_income(s) >= 700 { v.push(s) } }
+        if v.len() > 0 {
+            let s = v[ix(g.rng.below(v.len().to_i32()))]
+            g.op = Op { sec: s, from: s, kind: 2, foes: 0, alert: 0, by_air: 1 }
+            g.mode = M_BRIEF
+            g.sfx(SFX_ALARM)
+            return
+        }
+    }
+    let v: Vec<i32> = []
+    for s in 0i32..48 {
+        if g.sect[ix(s)].own == 1 && s != HOME {
+            for n in neighbours(s) {
+                if g.sect[ix(n)].own == 0 && g.sect[ix(n)].foes > 3 { v.push(s * 100 + n) }
+            }
+        }
+    }
+    if v.len() == 0 { return }
+    let p = v[ix(g.rng.below(v.len().to_i32()))]
+    let s = p / 100
+    let n = p % 100
+    let force = imin(g.sect[ix(n)].foes - 1, 3 + g.level + day(g.hour) / 5)
+    // the Citadel sends conscripts and keeps its own guard
+    if n != CAPITAL { g.sect[ix(n)].foes -= force }
+    if g.squad(s).len() > 0 {
+        g.op = Op { sec: s, from: n, kind: 1, foes: force, alert: 0, by_air: 0 }
+        g.mode = M_BRIEF
+        g.sfx(SFX_ALARM)
+        return
+    }
+    let mil = g.sect[ix(s)].militia
+    let (held, left) = auto_defend(mut g.rng, force, mil)
+    g.sect[ix(s)].militia = left
+    if held {
+        g.say("Militia threw back an attack on ${SECTOR_NAMES[ix(s)]}. $left still standing.")
+    } else {
+        g.sect[ix(s)].own = 0
+        g.sect[ix(s)].foes = imax(2, force - mil / 2)
+        g.say("${SECTOR_NAMES[ix(s)]} has fallen to the regime!")
+        g.sfx(SFX_ALARM)
+    }
+}
+
+/// Marches a squad to an adjacent sector. Enemy ground opens the briefing instead.
+pub fn Game.march(mut g: Game, from: i32, to: i32) {
+    if g.sect[ix(to)].own == 1 {
+        for i in g.squad(from) { g.mercs[ix(i)].sec = to }
+        g.sel = to
+        g.pass(3)
+    } else {
+        g.op = Op { sec: to, from, kind: 0, foes: g.sect[ix(to)].foes, alert: 0, by_air: 0 }
+        g.mode = M_BRIEF
+    }
+}
+/// Airlift between friendly airfields and the beachhead.
+pub fn Game.can_lift(g: Game, a: i32, b: i32) -> bool {
+    let ka = sector_kind(a)
+    let kb = sector_kind(b)
+    a != b && g.sect[ix(a)].own == 1 && g.sect[ix(b)].own == 1 && (ka == 'a' || ka == 'H') && (kb == 'a' || kb == 'H')
+}
+
+pub fn Game.capture(mut g: Game, s: i32) {
+    g.sect[ix(s)].own = 1
+    g.sect[ix(s)].foes = 0
+    g.sect[ix(s)].militia = 0
+    for n in neighbours(s) { g.sect[ix(n)].seen = 1 }
+    g.sect[ix(s)].seen = 1
+}
+pub fn militia_cost() -> i32 { 400 }
+pub fn Game.can_train(g: Game, s: i32) -> bool {
+    g.sect[ix(s)].own == 1 && g.sect[ix(s)].militia < 8 && g.squad(s).len() > 0 && g.cash >= militia_cost()
+}
+pub fn Game.train(mut g: Game, s: i32) {
+    if !g.can_train(s) { return }
+    g.cash -= militia_cost()
+    g.sect[ix(s)].militia += 2
+    g.say("Two militia trained at ${SECTOR_NAMES[ix(s)]}.")
+    g.pass(6)
+}
+/// Hiring takes three days' pay up front.
+pub fn Game.hire(mut g: Game, i: i32) -> bool {
+    let fee = MERCS[ix(i)].pay * 3
+    if g.mercs[ix(i)].state != 0 || g.cash < fee || g.team_size() >= 8 { return false }
+    g.cash -= fee
+    g.mercs[ix(i)].state = 1
+    g.mercs[ix(i)].sec = HOME
+    g.sfx(SFX_CASH)
+    g.say("${MERC_NICKS[ix(i)]} has landed at the beachhead.")
+    true
+}

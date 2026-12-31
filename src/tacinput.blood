@@ -1,0 +1,86 @@
+namespace iron
+
+pub fn Tac.msg_t(t: Tac) -> i32 { t.msg_t }
+/// Toggles grenade (1) or first-aid (2) targeting.
+pub fn Tac.arm(mut t: Tac, k: i32) {
+    if t.act == k {
+        t.act = 0
+        return
+    }
+    if t.sel < 0 { return }
+    let u = t.units[ix(t.sel)]
+    if k == 1 && u.gren == 0 {
+        t.tell("No grenades left.")
+        return
+    }
+    if k == 2 && u.kits == 0 {
+        t.tell("No medkits left.")
+        return
+    }
+    t.act = k
+    t.tell(if k == 1 { "Grenade: click a target tile (9 AP)." } else { "First aid: click a wounded neighbour (10 AP)." })
+}
+pub fn Tac.pan(mut t: Tac, dx: f32, dy: f32) {
+    t.tox = (t.tox + dx).max(-420.0).min(420.0)
+    t.toy = (t.toy + dy).max(0.0).min(420.0)
+}
+pub fn Tac.input(mut t: Tac, i: Input) {
+    if i.down(K_LEFT) || i.mx <= 2 { t.pan(-7.0, 0.0) }
+    if i.down(K_RIGHT) || i.mx >= W - 3 { t.pan(7.0, 0.0) }
+    if i.down(K_UP) || i.my <= 1 { t.pan(0.0, -6.0) }
+    if i.down(K_DOWN) || i.my >= H - 2 { t.pan(0.0, 6.0) }
+    if t.done != 0 || t.turn != 0 { return }
+    if t.mover >= 0 {
+        // a click cancels a long walk
+        if i.rclick || i.hit(K_ESC) { t.path.clear() }
+        return
+    }
+    if t.wait > 0 || t.sel < 0 { return }
+    let a = ix(t.sel)
+    if !t.units[a].alive { return }
+    if i.wheel > 0 { t.aim = imin(t.aim + 1, 3) }
+    if i.wheel < 0 { t.aim = imax(t.aim - 1, 0) }
+    for k in 0i32..4 { if i.hit(K_0 + 1 + k) { t.aim = k } }
+    if i.hit(letter('Z')) { t.zone = (t.zone + 1) % 3 }
+    if i.hit(letter('F')) && WEAPONS[ix(t.units[a].wpn)].burst > 0 { t.burst = !t.burst }
+    if i.hit(letter('C')) { t.stance(a) }
+    if i.hit(letter('R')) { let _ = t.reload(a) }
+    if i.hit(letter('G')) { t.arm(1) }
+    if i.hit(letter('H')) { t.arm(2) }
+    if i.hit(K_TAB) || i.hit(K_SPACE) {
+        t.next_merc()
+        return
+    }
+    if i.hit(K_ENTER) || i.hit(letter('E')) {
+        t.end_turn()
+        return
+    }
+    if i.hit(K_ESC) || i.rclick { t.act = 0 }
+    if !i.click || i.my >= 298 || i.my < 14 { return }
+    let (x, y) = t.tile_at(i.mx, i.my)
+    let h = t.unit_at(i.mx, i.my)
+    let u = t.units[a]
+    if t.act == 1 {
+        if h >= 0 {
+            x = t.units[ix(h)].x
+            y = t.units[ix(h)].y
+        }
+        if t.throw(a, x, y) { t.act = 0 } else { t.tell("Out of range, blocked, or not enough AP.") }
+        return
+    }
+    if t.act == 2 {
+        if h < 0 || !t.heal(a, ix(h)) { t.tell("Pick a wounded soldier on a neighbouring tile.") } else { t.act = 0 }
+        return
+    }
+    if h >= 0 {
+        let v = t.units[ix(h)]
+        if v.team == 0 {
+            t.select(h)
+        } else if v.team == 1 {
+            if u.ammo <= 0 { t.tell("Magazine empty. Press R to reload.") } else if t.los(u.x, u.y, v.x, v.y) < 0 { t.tell("No line of fire from here.") } else if !t.shoot(a, ix(h), t.aim, t.zone, t.burst, false) { t.tell("Not enough action points.") }
+            t.replan()
+        }
+        return
+    }
+    if on_map(x, y) && !t.go(x, y) { t.tell(if t.combat { "Cannot reach that tile this turn." } else { "No way through." }) }
+}

@@ -1,0 +1,63 @@
+namespace iron
+
+/// The thin native layer: one window, one input snapshot, one audio queue, one save file.
+pub extern service Plat {
+    fn open(w: i32, h: i32) -> i32 = "plat_open"
+    /// Fills the input snapshot and paces the loop to 60 Hz. Non-zero means quit.
+    fn poll(mut keys: [i32]) -> i32 = "plat_poll"
+    fn present(@ptr px: [u32]) = "plat_present"
+    /// How many mono 22050 Hz samples the device wants now.
+    fn audio_need() -> i32 = "plat_audio_need"
+    fn audio_push(pcm: [i16]) = "plat_audio_push"
+    fn seed() -> u32 = "plat_seed"
+    fn toggle_full() = "plat_toggle_full"
+    fn save(data: [i32]) -> i32 = "plat_save"
+    /// Returns the number of words read, 0 when there is no save.
+    fn load(mut data: [i32]) -> i32 = "plat_load"
+    /// Non-zero when an automated playtest should drive the game.
+    fn bot() -> i32 = "plat_bot"
+    fn note(tag: i32, a: i32, b: i32) = "plat_note"
+}
+
+pub const K_UP: i32 = 0
+pub const K_DOWN: i32 = 1
+pub const K_LEFT: i32 = 2
+pub const K_RIGHT: i32 = 3
+pub const K_SPACE: i32 = 4
+pub const K_ENTER: i32 = 5
+pub const K_ESC: i32 = 6
+pub const K_TAB: i32 = 7
+pub const K_SHIFT: i32 = 8
+pub const K_CTRL: i32 = 9
+pub const K_0: i32 = 10
+pub const K_A: i32 = 20
+pub const K_F11: i32 = 47
+
+/// One frame of input. `keys[k]` has bit 0 while held and bit 1 on the frame it went down.
+pub struct Input {
+    pub keys: Vec<i32>
+    pub mx: i32 = 0
+    pub my: i32 = 0
+    pub click: bool = false
+    pub rclick: bool = false
+    pub held: bool = false
+    pub wheel: i32 = 0
+}
+
+pub fn Input.new() -> Input { Input { keys: Vec.filled<i32>(64, 0) } }
+
+pub fn Input.sync(mut i: Input) {
+    i.click = i.keys[56] & 2 != 0
+    i.held = i.keys[56] & 1 != 0
+    i.rclick = i.keys[57] & 2 != 0
+    i.mx = i.keys[60]
+    i.my = i.keys[61]
+    i.wheel = i.keys[62]
+}
+
+pub fn Input.down(i: Input, k: i32) -> bool { i.keys[ix(k)] & 1 != 0 }
+pub fn Input.hit(i: Input, k: i32) -> bool { i.keys[ix(k)] & 2 != 0 }
+/// `letter('A')` is the key code of a letter key.
+pub fn letter(c: u8) -> i32 { K_A + c.to_i32() - 65 }
+
+pub fn ix(i: i32) -> u64 { i.to_u64() }

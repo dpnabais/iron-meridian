@@ -1,0 +1,66 @@
+namespace iron
+
+/// Small deterministic generator, so a seed replays the same battle.
+@derive(Copy)
+pub struct Rng { pub s: u32 }
+
+pub fn Rng.new(seed: u32) -> Rng { Rng { s: (seed ^ 0x9e3779b9) | 1 } }
+
+@overflow(wrap)
+pub fn Rng.next(mut r: Rng) -> u32 {
+    let x = r.s
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    r.s = x
+    (x * 0x9e3779b1) >> 1
+}
+/// Uniform in 0..n.
+pub fn Rng.below(mut r: Rng, n: i32) -> i32 { if n <= 1 { 0 } else { (r.next() % n.to_u32()).to_i32() } }
+/// Uniform in a..=b.
+pub fn Rng.range(mut r: Rng, a: i32, b: i32) -> i32 { a + r.below(b - a + 1) }
+pub fn Rng.chance(mut r: Rng, pct: i32) -> bool { r.below(100) < pct }
+/// Uniform in 0..1.
+pub fn Rng.unit(mut r: Rng) -> f32 { r.below(10000).to_f32() / 10000.0 }
+/// Uniform in -k..k.
+pub fn Rng.spread(mut r: Rng, k: f32) -> f32 { (r.unit() * 2.0 - 1.0) * k }
+
+@overflow(wrap)
+pub fn hash2(x: i32, y: i32, seed: u32) -> u32 {
+    let h = x.to_u32() * 0x27d4eb2d + y.to_u32() * 0x165667b1 + seed * 0x9e3779b1
+    h = (h ^ (h >> 15)) * 0x85ebca6b
+    h = (h ^ (h >> 13)) * 0xc2b2ae35
+    h ^ (h >> 16)
+}
+priv fn lattice(x: i32, y: i32, seed: u32) -> f32 { (hash2(x, y, seed) & 0xffff).to_f32() / 65535.0 }
+
+/// Smooth value noise in 0..1; `per` wraps the y lattice when non-zero.
+pub fn noise(x: f32, y: f32, per: i32, seed: u32) -> f32 {
+    let fx = x.floor()
+    let fy = y.floor()
+    let xi = fx.to_i32()
+    let ya = fy.to_i32()
+    let yb = ya + 1
+    if per > 0 {
+        ya = ((ya % per) + per) % per
+        yb = ((yb % per) + per) % per
+    }
+    let u = x - fx
+    let v = y - fy
+    let su = u * u * (3.0 - 2.0 * u)
+    let sv = v * v * (3.0 - 2.0 * v)
+    let a = lattice(xi, ya, seed)
+    let b = lattice(xi + 1, ya, seed)
+    let c = lattice(xi, yb, seed)
+    let d = lattice(xi + 1, yb, seed)
+    let p = a + (b - a) * su
+    let q = c + (d - c) * su
+    p + (q - p) * sv
+}
+/// Four octaves; `per` is the lattice period of the first one.
+pub fn fbm(x: f32, y: f32, per: i32, seed: u32) -> f32 {
+    noise(x, y, per, seed) * 0.52
+        + noise(x * 2.0, y * 2.0, per * 2, seed + 11) * 0.26
+        + noise(x * 4.0, y * 4.0, per * 4, seed + 23) * 0.14
+        + noise(x * 8.0, y * 8.0, per * 8, seed + 37) * 0.08
+}

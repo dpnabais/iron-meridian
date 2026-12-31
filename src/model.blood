@@ -1,0 +1,169 @@
+namespace iron
+
+/// A sprite; pixel 0 is transparent, others carry 0xff in the top byte.
+pub struct Sprite { pub w: i32, pub h: i32, pub px: Vec<u32> }
+
+pub fn Sprite.new(w: i32, h: i32) -> Sprite { Sprite { w, h, px: Vec.filled<u32>(ix(w * h), 0) } }
+pub fn Sprite.set(mut s: Sprite, x: i32, y: i32, c: u32) {
+    if x >= 0 && y >= 0 && x < s.w && y < s.h { s.px[ix(y * s.w + x)] = c | 0xff000000 }
+}
+pub fn Sprite.at(s: Sprite, x: i32, y: i32) -> u32 {
+    if x >= 0 && y >= 0 && x < s.w && y < s.h { s.px[ix(y * s.w + x)] } else { 0 }
+}
+
+pub fn Canvas.blit(mut c: Canvas, s: Sprite, x: i32, y: i32) {
+    for j in 0..s.h {
+        for i in 0..s.w {
+            let p = s.px[ix(j * s.w + i)]
+            if p != 0 { c.dot(x + i, y + j, p & 0xffffff) }
+        }
+    }
+}
+/// Centred blit; `flash`/256 of the way to `tint`.
+pub fn Canvas.blit_c(mut c: Canvas, s: Sprite, cx: i32, cy: i32, tint: u32, flash: i32) {
+    let x = cx - s.w / 2
+    let y = cy - s.h / 2
+    for j in 0..s.h {
+        for i in 0..s.w {
+            let p = s.px[ix(j * s.w + i)]
+            if p != 0 { c.dot(x + i, y + j, if flash > 0 { mix(p & 0xffffff, tint, flash) } else { p & 0xffffff }) }
+        }
+    }
+}
+/// The sprite's silhouette blended toward `col`.
+pub fn Canvas.shadow(mut c: Canvas, s: Sprite, x: i32, y: i32, col: u32, t: i32) {
+    for j in 0..s.h {
+        for i in 0..s.w {
+            if s.px[ix(j * s.w + i)] != 0 { c.dot_mix(x + i, y + j, col, t) }
+        }
+    }
+}
+pub fn Canvas.blit_mix(mut c: Canvas, s: Sprite, x: i32, y: i32, t: i32) {
+    for j in 0..s.h {
+        for i in 0..s.w {
+            let p = s.px[ix(j * s.w + i)]
+            if p != 0 { c.dot_mix(x + i, y + j, p & 0xffffff, t) }
+        }
+    }
+}
+
+const SS: i32 = 3
+
+/// A height field sculpted from simple solids, then lit from the upper left and shrunk to a sprite.
+pub struct Model { w: i32, h: i32, z: Vec<f32>, col: Vec<u32>, ox: f32, oy: f32 }
+
+pub fn Model.new(w: i32, h: i32) -> Model {
+    let n = ix(w * h * SS * SS)
+    Model { w, h, z: Vec.filled<f32>(n, -1000.0), col: Vec.filled<u32>(n, 0), ox: w.to_f32() / 2.0, oy: h.to_f32() / 2.0 }
+}
+priv fn Model.put(mut m: Model, i: i32, j: i32, z: f32, c: u32) {
+    let k = ix(j * m.w * SS + i)
+    if z > m.z[k] {
+        m.z[k] = z
+        m.col[k] = c
+    }
+}
+/// An ellipsoid centred at (x, y), its middle at depth z0 and bulging r toward the viewer.
+pub fn Model.ell(mut m: Model, x: f32, y: f32, rx: f32, ry: f32, z0: f32, r: f32, c: u32) {
+    let k = SS.to_f32()
+    let cx = (x + m.ox) * k
+    let cy = (y + m.oy) * k
+    let ax = rx * k
+    let ay = ry * k
+    for j in imax((cy - ay).to_i32(), 0)..imax(0, imin((cy + ay).to_i32() + 2, m.h * SS)) {
+        for i in imax((cx - ax).to_i32(), 0)..imax(0, imin((cx + ax).to_i32() + 2, m.w * SS)) {
+            let u = (i.to_f32() + 0.5 - cx) / ax
+            let v = (j.to_f32() + 0.5 - cy) / ay
+            let d = u * u + v * v
+            if d < 1.0 { m.put(i, j, z0 + r * (1.0 - d).sqrt(), c) }
+        }
+    }
+}
+/// A bevelled trapezoid: half-widths wa at y=ya and wb at y=yb, sheared so the bottom shifts by `sh`.
+pub fn Model.slab(mut m: Model, x: f32, ya: f32, yb: f32, wa: f32, wb: f32, sh: f32, z0: f32, r: f32, bev: f32, c: u32) {
+    let k = SS.to_f32()
+    let j0 = imax(((ya + m.oy) * k).to_i32(), 0)
+    let j1 = imin(((yb + m.oy) * k).to_i32(), m.h * SS)
+    for j in j0..imax(j1, j0) {
+        let yy = (j.to_f32() + 0.5) / k - m.oy
+        let t = (yy - ya) / (yb - ya)
+        let hw = wa + (wb - wa) * t
+        let cx = x + sh * t
+        for i in 0..m.w * SS {
+            let xx = (i.to_f32() + 0.5) / k - m.ox
+            let e = hw - (xx - cx).abs()
+            if e > 0.0 {
+                let d = e.min(yy - ya).min(yb - yy)
+                let q = (d / bev).min(1.0)
+                m.put(i, j, z0 + r * (1.0 - (1.0 - q) * (1.0 - q)).sqrt(), c)
+            }
+        }
+    }
+}
+/// Both sides at once.
+pub fn Model.pair(mut m: Model, x: f32, y: f32, rx: f32, ry: f32, z0: f32, r: f32, c: u32) {
+    m.ell(x, y, rx, ry, z0, r, c)
+    m.ell(0.0 - x, y, rx, ry, z0, r, c)
+}
+pub fn Model.wing(mut m: Model, x: f32, ya: f32, yb: f32, wa: f32, wb: f32, sh: f32, z0: f32, r: f32, bev: f32, c: u32) {
+    m.slab(x, ya, yb, wa, wb, sh, z0, r, bev, c)
+    m.slab(0.0 - x, ya, yb, wa, wb, 0.0 - sh, z0, r, bev, c)
+}
+/// A round limb between two points.
+pub fn Model.limb(mut m: Model, xa: f32, ya: f32, za: f32, xb: f32, yb: f32, zb: f32, r: f32, c: u32) {
+    let n: i32 = 7
+    for i in 0..n + 1 {
+        let t = i.to_f32() / n.to_f32()
+        m.ell(xa + (xb - xa) * t, ya + (yb - ya) * t, r, r, za + (zb - za) * t, r, c)
+    }
+}
+pub fn Model.finish(m: Model, outline: bool) -> Sprite {
+    let s = Sprite.new(m.w, m.h)
+    let ww = m.w * SS
+    let hh = m.h * SS
+    for y in 0..m.h {
+        for x in 0..m.w {
+            let n: i32 = 0
+            let r: i32 = 0
+            let g: i32 = 0
+            let b: i32 = 0
+            for sj in 0..SS {
+                for si in 0..SS {
+                    let i = x * SS + si
+                    let j = y * SS + sj
+                    let z = m.z[ix(j * ww + i)]
+                    if z > -900.0 {
+                        let zl = if i > 0 { m.z[ix(j * ww + i - 1)] } else { z }
+                        let zu = if j > 0 { m.z[ix((j - 1) * ww + i)] } else { z }
+                        let zr = if i + 1 < ww { m.z[ix(j * ww + i + 1)] } else { z }
+                        let zd = if j + 1 < hh { m.z[ix((j + 1) * ww + i)] } else { z }
+                        let dx = ((zr - zl) * 1.5).max(-3.0).min(3.0)
+                        let dy = ((zd - zu) * 1.5).max(-3.0).min(3.0)
+                        let len = (dx * dx + dy * dy + 1.0).sqrt()
+                        // light direction (-0.5, -0.6, 0.62)
+                        let l = (dx * 0.5 + dy * 0.6 + 0.62) / len
+                        let li = 0.34 + l.max(0.0) * 0.86
+                        let sp = (l - 0.86).max(0.0) * 520.0
+                        let c = m.col[ix(j * ww + i)]
+                        r += (cr(c).to_f32() * li + sp).to_i32()
+                        g += (cg(c).to_f32() * li + sp).to_i32()
+                        b += (cb(c).to_f32() * li + sp).to_i32()
+                        n += 1
+                    }
+                }
+            }
+            if n >= 4 { s.set(x, y, rgb(r / n, g / n, b / n)) }
+        }
+    }
+    if outline {
+        let o = Sprite { w: s.w, h: s.h, px: s.px.clone() }
+        for y in 0..s.h {
+            for x in 0..s.w {
+                if o.at(x, y) == 0 && (o.at(x - 1, y) != 0 || o.at(x + 1, y) != 0 || o.at(x, y - 1) != 0 || o.at(x, y + 1) != 0) {
+                    s.set(x, y, 0x0c0e12)
+                }
+            }
+        }
+    }
+    s
+}

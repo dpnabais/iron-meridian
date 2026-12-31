@@ -1,0 +1,75 @@
+namespace iron
+
+pub fn main() -> u8 { provide { Plat } { run() } }
+
+/// Runs one frame of whatever screen is showing.
+pub fn frame(mut g: Game, art: Art, mut c: Canvas, i: Input) {
+    g.t += 1
+    let m = g.mode
+    if m == M_TITLE { title_screen(mut g, art, mut c, i) } else if m == M_MAP { map_screen(mut g, art, mut c, i) } else if m == M_HIRE { hire_screen(mut g, art, mut c, i) } else if m == M_ARMORY { armory_screen(mut g, art, mut c, i) } else if m == M_HANGAR { hangar_screen(mut g, art, mut c, i) } else if m == M_BRIEF { brief_screen(mut g, art, mut c, i) } else if m == M_AIR {
+        g.air.step(mut g.rng, i, mut g.snd)
+        if !g.blind { g.air.draw(art, mut c, i, g.t) }
+        if (g.air.phase == A_WON && g.air.t > 170) || (g.air.phase == A_LOST && g.air.t > 130) { g.finish_air() }
+    } else if m == M_GROUND { ground_screen(mut g, art, mut c, i) } else if m == M_REPORT { report_screen(mut g, art, mut c, i) } else if m == M_LOST { end_screen(mut g, art, mut c, i, false) } else if m == M_WON { end_screen(mut g, art, mut c, i, true) } else { help_screen(mut g, art, mut c, i) }
+}
+
+fn run() -> u8 needs { Plat } {
+    let c = Canvas.new()
+    let i = Input.new()
+    let _ = Plat.open(W, H)
+    // show something while the art is being modelled
+    c.big_c(320, 160, "IRON MERIDIAN", 4, 0xffe0a0, 0xa04010)
+    Plat.present(c.px)
+    let art = Art.new()
+    let g = Game.new(Plat.seed())
+    let syn = Synth.new()
+    g.bot = Plat.bot() % 10
+    g.blind = Plat.bot() >= 10
+    let disk = Vec.filled<i32>(SAVE_LEN + 64, 0)
+    g.has_save = Plat.load(mut disk) == SAVE_LEN.to_i32()
+    let mode: i32 = -1
+    while Plat.poll(mut i.keys) == 0 && !g.quit {
+        i.sync()
+        if g.bot > 0 {
+            bot_step(mut g, mut i)
+            i.sync()
+        }
+        if i.hit(K_F11) { Plat.toggle_full() }
+        if i.hit(letter('M')) { syn.music = !syn.music }
+        frame(mut g, art, mut c, i)
+        if g.back == -1 {
+            g.back = M_MAP
+            let _ = Plat.load(mut disk)
+            if !g.unpack(disk) {
+                g.has_save = false
+                g.mode = M_TITLE
+            }
+        }
+        if g.want_save {
+            g.want_save = false
+            if g.mercs.len() == 12 {
+                let d = g.pack()
+                if Plat.save(d) != 0 { g.has_save = true } else { g.say("The campaign could not be saved.") }
+            }
+        }
+        if g.mode != mode {
+            mode = g.mode
+            Plat.note(mode, g.hour, g.held())
+            if mode == M_GROUND || g.op.kind == 2 { Plat.note(200 + g.air.phase, g.op.by_air, g.threat(g.op.sec)) }
+            if mode == M_REPORT { Plat.note(100 + g.op.kind * 10 + g.tac.done, g.tac.mercs_left() * 100 + g.tac.foes_left(), g.cash) }
+            syn.set_song(if mode == M_AIR { 1 } else if mode == M_GROUND { 2 } else if mode == M_TITLE || mode == M_WON { 0 } else { 3 })
+        }
+        if g.bot > 0 && g.mode == M_GROUND && g.t % 4000 == 0 { g.tac.debug() }
+        for s in g.snd { syn.play(s) }
+        g.snd.clear()
+        for s in g.tac.snd { syn.play(s) }
+        g.tac.snd.clear()
+        let n: i32 = if g.blind { 0 } else { Plat.audio_need() }
+        if n > 0 {
+            syn.render(n)
+            Plat.audio_push(syn.out)
+        }
+        Plat.present(c.px)
+    }
+    0
+}

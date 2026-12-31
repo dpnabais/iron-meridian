@@ -1,0 +1,815 @@
+namespace iron
+
+/// Playfield width; the rest of the screen is the cockpit panel.
+pub const FW: i32 = 448
+const BGH: i32 = 720
+
+@derive(Copy)
+struct Foe { k: i32, x: f32, y: f32, vx: f32, vy: f32, hp: i32, max: i32, t: i32, seed: f32, flash: i32, r: f32 }
+@derive(Copy)
+struct Shot { x: f32, y: f32, vx: f32, vy: f32, dmg: i32, k: i32, t: i32, dead: bool }
+@derive(Copy)
+struct Spark { x: f32, y: f32, vx: f32, vy: f32, life: i32, max: i32, k: i32, size: f32 }
+@derive(Copy)
+struct Drop { x: f32, y: f32, k: i32, t: i32 }
+
+pub const A_INTRO: i32 = 0
+pub const A_WAVES: i32 = 1
+pub const A_BOSS: i32 = 2
+pub const A_WON: i32 = 3
+pub const A_LOST: i32 = 4
+
+/// One flying mission.
+pub struct Air {
+    pub phase: i32
+    pub t: i32
+    pub len: i32
+    pub x: f32
+    pub y: f32
+    tilt: f32
+    pub hull: i32
+    pub maxhull: i32
+    pub shield: f32
+    pub maxshield: f32
+    power: f32
+    maxpower: f32
+    regen: f32
+    ship: Ship
+    boost: i32
+    pub bombs: i32
+    cool: i32
+    pod_cool: i32
+    safe: i32
+    since: i32
+    pub cash: i32
+    pub kills: i32
+    pub hard: i32
+    kind: u8
+    boss: bool
+    next: i32
+    shake: i32
+    flash: i32
+    pub paused: bool
+    pub foes: Vec<Foe>
+    mine: Vec<Shot>
+    pub theirs: Vec<Shot>
+    sparks: Vec<Spark>
+    drops: Vec<Drop>
+    bg: Vec<u32>
+    cloud: Vec<u8>
+}
+
+pub fn Air.new() -> Air {
+    Air {
+        phase: 0, t: 0, len: 0, x: 224.0, y: 300.0, tilt: 0.0, hull: 1, maxhull: 1, shield: 0.0, maxshield: 1.0,
+        power: 0.0, maxpower: 1.0, regen: 0.0, ship: Ship { gun: 0, gun_lv: 1, pod: 0, shield: 1, gen: 1, armor: 1, hull: 100, bombs: 0 },
+        boost: 0, bombs: 0, cool: 0, pod_cool: 0, safe: 0, since: 0, cash: 0, kills: 0, hard: 0, kind: 'f', boss: false,
+        next: 0, shake: 0, flash: 0, paused: false, foes: [], mine: [], theirs: [], sparks: [], drops: [], bg: [], cloud: [],
+    }
+}
+
+/// Paints the scrolling ground for a kind of sector.
+fn Air.paint(mut a: Air, seed: u32) {
+    let n = ix(FW * BGH)
+    let hs = Vec.filled<f32>(n, 0.0)
+    a.bg = Vec.filled<u32>(n, 0)
+    a.cloud = Vec.filled<u8>(n, 0)
+    for y in 0..BGH {
+        for x in 0..FW { hs[ix(y * FW + x)] = fbm(x.to_f32() / 90.0, y.to_f32() / 90.0, 8, seed) }
+    }
+    let sea: f32 = if a.kind == 'H' || a.kind == 't' || a.kind == 'f' { 0.44 } else if a.kind == 'd' || a.kind == 'm' { 0.22 } else { 0.38 }
+    let lo: u32 = if a.kind == 'd' || a.kind == 'm' { 0xc09c60 } else if a.kind == 'j' { 0x2c5228 } else { 0x567038 }
+    let hi: u32 = if a.kind == 'd' || a.kind == 'm' { 0x84603c } else if a.kind == 'j' { 0x4a7a34 } else { 0x7c7458 }
+    for y in 0..BGH {
+        for x in 0..FW {
+            let k = ix(y * FW + x)
+            let q = hs[k]
+            let c: u32 = 0
+            if q < sea {
+                let d = ((sea - q) * 900.0).to_i32()
+                c = mix(0x2f7488, 0x0e2c44, d)
+                if q > sea - 0.008 { c = 0xa8d0c8 }
+            } else {
+                let up = hs[ix(((y + BGH - 2) % BGH) * FW + imax(x - 2, 0))]
+                let li = 226 + ((q - up) * 3200.0).to_i32() + (hash2(x, y, 4) & 23).to_i32()
+                let base = if q < sea + 0.02 { 0xc8b47c } else { mix(lo, hi, ((q - sea) * 900.0).to_i32()) }
+                c = shade(base, iclamp(li, 110, 360))
+            }
+            // ground detail: roofs and roads near settled land, dark canopy dots in jungle
+            a.bg[k] = shade(c, 215)
+            let w = fbm(x.to_f32() / 120.0 + 50.0, y.to_f32() / 120.0, 6, seed + 9)
+            if w > 0.56 { a.cloud[k] = imin(((w - 0.56) * 900.0).to_i32(), 110).to_u8() }
+        }
+    }
+    if a.kind == 't' || a.kind == 'C' || a.kind == 'a' || a.kind == 's' || a.kind == 'm' {
+        for n in 0i32..46 {
+            let bx = (hash2(n, 1, seed) % 420).to_i32()
+            let by = (hash2(n, 2, seed) % 690).to_i32()
+            let bw = 10 + (hash2(n, 3, seed) % 16).to_i32()
+            let bh = 10 + (hash2(n, 4, seed) % 14).to_i32()
+            if hs[ix(by * FW + bx)] > sea + 0.03 {
+                let roof: u32 = match hash2(n, 5, seed) % 3 { 0 => 0x8a4a38, 1 => 0x7c7a70, _ => 0x9a8a68 }
+                for j in 0..bh {
+                    for i in 0..bw {
+                        let sx = imin(bx + i + 4, FW - 1)
+                        let sy = (by + j + 4) % BGH
+                        a.bg[ix(sy * FW + sx)] = shade(a.bg[ix(sy * FW + sx)], 130)
+                    }
+                }
+                for j in 0..bh {
+                    for i in 0..bw {
+                        let t = if j < bh / 2 { 250 } else { 180i32 }
+                        if i == 0 || j == 0 { t = 330 }
+                        a.bg[ix(((by + j) % BGH) * FW + imin(bx + i, FW - 1))] = shade(roof, t * 215 / 256)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Sets up a mission. `hard` grows with distance, missile cover and difficulty.
+pub fn Air.begin(mut a: Air, s: Ship, kind: u8, hard: i32, raid: bool, seed: u32) {
+    a.phase = A_INTRO
+    a.t = 0
+    a.len = if raid { 1900 } else { 2500 + hard * 40 }
+    a.x = 224.0
+    a.y = 420.0
+    a.tilt = 0.0
+    a.ship = s
+    a.maxhull = 70 + s.armor * 40
+    a.hull = imax(a.maxhull * s.hull / 100, 25)
+    a.maxshield = 30.0 + s.shield.to_f32() * 25.0
+    a.shield = a.maxshield
+    a.maxpower = 100.0
+    a.power = 100.0
+    a.regen = 0.62 + s.gen.to_f32() * 0.30
+    a.boost = 0
+    a.bombs = s.bombs
+    a.cool = 0
+    a.pod_cool = 0
+    a.safe = 60
+    a.since = 0
+    a.cash = 0
+    a.kills = 0
+    a.hard = hard
+    a.kind = kind
+    a.boss = !raid
+    a.next = 90
+    a.shake = 0
+    a.flash = 0
+    a.paused = false
+    a.foes = []
+    a.mine = []
+    a.theirs = []
+    a.sparks = []
+    a.drops = []
+    a.paint(seed)
+}
+
+fn Air.spawn(mut a: Air, k: i32, x: f32, y: f32, vx: f32, vy: f32, mut r: Rng) {
+    let base: i32 = match k { 2 => 14, 3 => 30, 4 => 90, 5 => 12, 6 => 130, 7 => 60, _ => 1500 }
+    let rad: f32 = match k { 2 => 9.0, 3 => 12.0, 4 => 19.0, 5 => 8.0, 6 => 17.0, 7 => 12.0, _ => 60.0 }
+    let hp = base * (10 + a.hard) / 10
+    a.foes.push(Foe { k, x, y, vx, vy, hp, max: hp, t: 0, seed: r.unit(), flash: 0, r: rad })
+}
+fn Air.wave(mut a: Air, mut r: Rng) {
+    let roll = r.below(6 + imin(a.hard, 6))
+    let x = 60.0 + r.unit() * 328.0
+    if roll <= 1 {
+        for i in 0i32..5 { a.spawn(2, x + (i - 2).to_f32() * 26.0, -16.0 - iabs(i - 2).to_f32() * 18.0, 0.0, 1.7, mut r) }
+    } else if roll == 2 {
+        for i in 0i32..6 { a.spawn(2, if x > 224.0 { 470.0 + i.to_f32() * 26.0 } else { -22.0 - i.to_f32() * 26.0 }, 40.0 + r.unit() * 30.0, if x > 224.0 { -2.0 } else { 2.0 }, 0.35, mut r) }
+    } else if roll == 3 {
+        for i in 0i32..4 { a.spawn(5, 50.0 + r.unit() * 348.0, -20.0 - i.to_f32() * 34.0, 0.0, 2.4, mut r) }
+    } else if roll == 4 || roll == 5 {
+        for i in 0i32..3 { a.spawn(3, x + (i - 1).to_f32() * 46.0, -20.0 - i.to_f32() * 22.0, 0.0, 1.9, mut r) }
+    } else if roll == 6 || roll == 7 {
+        a.spawn(4, x, -26.0, 0.0, 0.7, mut r)
+        for i in 0i32..2 { a.spawn(2, x + (i * 2 - 1).to_f32() * 46.0, -40.0, 0.0, 1.2, mut r) }
+    } else if roll == 8 || roll == 9 {
+        a.spawn(6, x, -26.0, 0.0, 1.2, mut r)
+    } else {
+        a.spawn(6, 110.0, -26.0, 0.0, 1.2, mut r)
+        a.spawn(6, 338.0, -26.0, 0.0, 1.2, mut r)
+        for i in 0i32..3 { a.spawn(5, 100.0 + i.to_f32() * 124.0, -60.0, 0.0, 2.4, mut r) }
+    }
+    if r.chance(36 + a.hard * 3) { a.spawn(7, 40.0 + r.unit() * 368.0, -16.0, 0.0, 1.0, mut r) }
+}
+fn Air.boom(mut a: Air, x: f32, y: f32, k: f32, mut r: Rng) {
+    if a.sparks.len() > 420 { return }
+    let n = (k * 7.0).to_i32() + 4
+    for _ in 0..n {
+        let an = r.unit() * 6.283
+        let v = r.unit() * (1.0 + k * 0.7)
+        let m = 16 + r.below(22)
+        a.sparks.push(Spark { x: x + r.spread(k * 4.0), y: y + r.spread(k * 4.0), vx: an.cos() * v, vy: an.sin() * v + 0.4, life: m, max: m, k: r.below(3), size: 3.0 + r.unit() * k * 4.0 })
+    }
+    a.sparks.push(Spark { x, y, vx: 0.0, vy: 0.4, life: 18, max: 18, k: 9, size: k * 12.0 })
+}
+fn Air.hurt(mut a: Air, dmg: i32, mut snd: Vec<i32>, mut r: Rng) {
+    if a.safe > 0 || a.phase >= A_WON { return }
+    a.since = 0
+    let d = dmg.to_f32()
+    if a.shield > 0.0 {
+        a.shield -= d
+        a.flash = 5
+        if a.shield < 0.0 {
+            d = 0.0 - a.shield
+            a.shield = 0.0
+        } else { d = 0.0 }
+    }
+    if d > 0.0 {
+        a.hull -= d.to_i32()
+        a.shake = 9
+        snd.push(SFX_HURT)
+    } else { snd.push(SFX_HIT) }
+    if a.hull <= 0 {
+        a.hull = 0
+        a.phase = A_LOST
+        a.t = 0
+        for _ in 0..5 { a.boom(a.x + r.spread(16.0), a.y + r.spread(16.0), 3.5, mut r) }
+        snd.push(SFX_BIGBOOM)
+    }
+}
+fn shot(x: f32, y: f32, vx: f32, vy: f32, dmg: i32, k: i32) -> Shot { Shot { x, y, vx, vy, dmg, k, t: 0, dead: false } }
+
+/// Current gun level, counting power orbs caught this flight.
+pub fn Air.gun_level(a: Air) -> i32 { imin(a.ship.gun_lv + a.boost, 7) }
+
+fn Air.fire(mut a: Air, mut snd: Vec<i32>) {
+    let g = a.ship.gun
+    let lv = a.gun_level()
+    let cost = GUN_DRAIN[ix(g)].to_f32() * (1.0 + lv.to_f32() * 0.07)
+    if a.cool > 0 || a.power < cost { return }
+    a.cool = GUN_RATE[ix(g)]
+    a.power -= cost
+    let x = a.x
+    let y = a.y - 16.0
+    if g == 0 {
+        let n = 1 + (lv + 1) / 2
+        for i in 0..n { a.mine.push(shot(x + (i.to_f32() - (n - 1).to_f32() / 2.0) * 7.0, y, 0.0, -9.0, 7 + lv, 0)) }
+        snd.push(SFX_SHOT)
+    } else if g == 1 {
+        let n = 3 + lv / 2 * 2
+        for i in 0..n {
+            let s = i.to_f32() - (n - 1).to_f32() / 2.0
+            a.mine.push(shot(x + s * 3.0, y, s * 1.1, -8.0 + s.abs() * 0.25, 6 + lv, 1))
+        }
+        snd.push(SFX_SHOT)
+    } else if g == 2 {
+        a.mine.push(shot(x, y, 0.0, -14.0, 9 + lv * 4, 2))
+        snd.push(SFX_LASER)
+    } else if g == 3 {
+        let n = 1 + lv / 2
+        for i in 0..n { a.mine.push(shot(x + (i.to_f32() - (n - 1).to_f32() / 2.0) * 13.0, y + 6.0, 0.0, -3.0, 34 + lv * 5, 3)) }
+        snd.push(SFX_ROCKET)
+    } else {
+        a.mine.push(shot(x, y, 0.0, -7.0, 13 + lv * 4, 4))
+        snd.push(SFX_LASER)
+    }
+}
+fn Air.pods(mut a: Air) {
+    if a.ship.pod == 0 || a.pod_cool > 0 { return }
+    for s in [-1.0f32, 1.0f32] {
+        let x = a.x + s * 24.0
+        let y = a.y + 2.0
+        if a.ship.pod == 1 {
+            a.mine.push(shot(x, y, 0.0, -11.0, 5, 1))
+            a.pod_cool = 8
+        }
+        if a.ship.pod == 2 {
+            a.mine.push(shot(x, y, s * 1.8, -3.0, 16, 6))
+            a.pod_cool = 34
+        }
+        if a.ship.pod == 3 {
+            a.mine.push(shot(x, y, s * 0.4, -5.0, 24, 7))
+            a.pod_cool = 26
+        }
+    }
+}
+/// Index of the living foe nearest to a point, or -1.
+fn Air.nearest(a: Air, x: f32, y: f32) -> i32 {
+    let best: i32 = -1
+    let bd: f32 = 1.0e9
+    for i in 0..a.foes.len() {
+        let f = a.foes[i]
+        let d = (f.x - x) * (f.x - x) + (f.y - y) * (f.y - y)
+        if f.y > 0.0 && f.hp > 0 && d < bd {
+            bd = d
+            best = i.to_i32()
+        }
+    }
+    best
+}
+fn Air.aim(mut a: Air, x: f32, y: f32, speed: f32, spread: f32, dmg: i32, k: i32) {
+    let dx = a.x - x
+    let dy = a.y - y
+    let an = dy.atan2(dx) + spread
+    a.theirs.push(shot(x, y, an.cos() * speed, an.sin() * speed, dmg, k))
+}
+pub fn Air.bomb(mut a: Air, mut snd: Vec<i32>) {
+    if a.bombs <= 0 || a.phase >= A_WON { return }
+    a.bombs -= 1
+    a.theirs.clear()
+    a.shake = 24
+    a.safe = imax(a.safe, 50)
+    a.sparks.push(Spark { x: a.x, y: a.y - 60.0, vx: 0.0, vy: 0.0, life: 34, max: 34, k: 10, size: 260.0 })
+    for f in mut a.foes {
+        f.hp -= 160
+        f.flash = 8
+    }
+    snd.push(SFX_BIGBOOM)
+}
+
+pub fn Air.step(mut a: Air, mut r: Rng, i: Input, mut snd: Vec<i32>) {
+    if i.hit(letter('P')) || i.hit(K_ESC) { a.paused = !a.paused }
+    if a.paused { return }
+    a.t += 1
+    if a.shake > 0 { a.shake -= 1 }
+    if a.flash > 0 { a.flash -= 1 }
+    if a.safe > 0 { a.safe -= 1 }
+    if a.cool > 0 { a.cool -= 1 }
+    if a.pod_cool > 0 { a.pod_cool -= 1 }
+    // ship
+    if a.phase == A_INTRO {
+        a.y -= 2.0
+        if a.y <= 300.0 {
+            a.phase = A_WAVES
+            a.t = 0
+        }
+    } else if a.phase == A_WON {
+        a.y -= 1.0 + a.t.to_f32() * 0.06
+    } else if a.phase < A_WON {
+        let vx: f32 = 0.0
+        let vy: f32 = 0.0
+        if i.down(K_LEFT) || i.down(letter('A')) { vx -= 1.0 }
+        if i.down(K_RIGHT) || i.down(letter('D')) { vx += 1.0 }
+        if i.down(K_UP) || i.down(letter('W')) { vy -= 1.0 }
+        if i.down(K_DOWN) || i.down(letter('S')) { vy += 1.0 }
+        let sp: f32 = if i.down(K_SHIFT) { 1.7 } else { 3.5 }
+        if vx != 0.0 && vy != 0.0 { sp *= 0.72 }
+        vx *= sp
+        vy *= sp
+        if i.held && i.mx < FW {
+            let dx = i.mx.to_f32() - a.x
+            let dy = i.my.to_f32() - 24.0 - a.y
+            vx = dx.max(-3.8).min(3.8)
+            vy = dy.max(-3.8).min(3.8)
+        }
+        a.x = (a.x + vx).max(16.0).min(432.0)
+        a.y = (a.y + vy).max(30.0).min(338.0)
+        a.tilt += (vx - a.tilt) * 0.2
+        if i.down(K_SPACE) || i.held {
+            a.fire(mut snd)
+            a.pods()
+        }
+        if i.hit(letter('B')) || i.hit(K_CTRL) || i.rclick { a.bomb(mut snd) }
+        a.power = (a.power + a.regen).min(a.maxpower)
+        a.since += 1
+        if a.since > 80 { a.shield = (a.shield + 0.16 + a.ship.shield.to_f32() * 0.05).min(a.maxshield) }
+    }
+    // waves
+    if a.phase == A_WAVES {
+        a.next -= 1
+        if a.next <= 0 && a.t < a.len {
+            a.wave(mut r)
+            a.next = imax(116 - a.hard * 4, 62) + r.below(40)
+        }
+        if a.t >= a.len && a.foes.len() == 0 {
+            if a.boss {
+                a.phase = A_BOSS
+                a.t = 0
+                a.theirs.clear()
+                a.spawn(if a.kind == 's' || a.kind == 'C' || a.kind == 't' { 9 } else { 8 }, 224.0, -70.0, 0.0, 0.8, mut r)
+                snd.push(SFX_ALARM)
+            } else {
+                a.phase = A_WON
+                a.t = 0
+                snd.push(SFX_POWER)
+            }
+        }
+    }
+    a.move_foes(mut r, mut snd)
+    a.move_shots(mut r, mut snd)
+    a.move_rest(mut r, mut snd)
+    if a.phase == A_LOST && a.t < 60 && a.t % 8 == 0 {
+        a.boom(a.x + r.spread(18.0), a.y + r.spread(18.0), 2.4, mut r)
+        snd.push(SFX_BOOM)
+    }
+}
+
+fn Air.move_foes(mut a: Air, mut r: Rng, mut snd: Vec<i32>) {
+    let n: u64 = 0
+    let dmg = 9 + a.hard
+    let armed = a.phase < A_WON
+    while n < a.foes.len() {
+        let f = a.foes[n]
+        f.t += 1
+        if f.flash > 0 { f.flash -= 1 }
+        let t = f.t.to_f32()
+        if f.k == 2 {
+            f.x += f.vx + (t * 0.06 + f.seed * 6.0).sin() * 1.3
+            f.y += f.vy
+            if armed && f.t % 130 == 60 && f.y > 0.0 { a.aim(f.x, f.y, 2.1, 0.0, dmg, 10) }
+        }
+        if f.k == 3 {
+            if f.y < 100.0 + f.seed * 60.0 { f.y += f.vy } else {
+                f.x += if f.seed > 0.5 { 1.6 } else { -1.6 }
+                f.y += 0.5 + t * 0.006
+            }
+            if armed && f.t % 70 == 45 && f.y > 0.0 && f.y < 280.0 {
+                a.aim(f.x, f.y + 8.0, 3.0, -0.08, dmg, 11)
+                a.aim(f.x, f.y + 8.0, 3.0, 0.08, dmg, 11)
+            }
+        }
+        if f.k == 4 {
+            f.y += f.vy
+            f.x += (t * 0.02).sin() * 0.5
+            if armed && f.t % 80 == 40 && f.y > 0.0 && f.y < 300.0 {
+                for q in 0i32..5 { a.aim(f.x, f.y + 12.0, 1.9, (q - 2).to_f32() * 0.24, dmg, 10) }
+            }
+        }
+        if f.k == 5 {
+            if f.y < 120.0 { f.vx += ((a.x - f.x) * 0.0016).max(-0.12).min(0.12) }
+            f.vy += 0.03
+            f.x += f.vx
+            f.y += f.vy
+        }
+        if f.k == 6 {
+            if f.y < 74.0 + f.seed * 40.0 { f.y += f.vy } else { f.x += (t * 0.018 + f.seed * 6.0).sin() * 1.7 }
+            if f.t > 900 { f.y -= 3.0 }
+            let c = f.t % 110
+            if armed && f.y > 10.0 && c > 60 && c < 90 && c % 7 == 0 { a.aim(f.x, f.y + 18.0, 3.2, r.spread(0.12), dmg, 11) }
+            if armed && c == 20 && f.y > 10.0 && a.hard > 4 { a.theirs.push(shot(f.x, f.y + 14.0, 0.0, 1.2, dmg * 2, 12)) }
+        }
+        if f.k == 7 {
+            f.y += 1.0
+            if armed && f.t % 90 == 30 && f.y > 0.0 && f.y < 290.0 { a.aim(f.x, f.y, 2.4, 0.0, dmg, 10) }
+        }
+        if f.k >= 8 {
+            if f.y < 72.0 { f.y += f.vy } else { f.x = 224.0 + (t * 0.012).sin() * 110.0 }
+            let rage = f.hp * 3 < f.max
+            if armed && f.y > 60.0 {
+                let c = f.t % 420
+                if c < 150 && c % (if rage { 22 } else { 34 }) == 0 {
+                    for q in 0i32..7 { a.aim(f.x, f.y + 34.0, 2.2, (q - 3).to_f32() * 0.17, dmg, 10) }
+                }
+                if c >= 170 && c < 290 && c % 5 == 0 {
+                    let an = t * 0.13
+                    for q in 0i32..(if rage { 4 } else { 3 }) {
+                        let b = an + q.to_f32() * 2.094
+                        a.theirs.push(shot(f.x, f.y + 20.0, b.cos() * 2.1, b.sin() * 2.1, dmg, 10))
+                    }
+                }
+                if c >= 310 && c % 26 == 0 {
+                    a.aim(f.x - 52.0, f.y + 24.0, 3.4, 0.0, dmg, 11)
+                    a.aim(f.x + 52.0, f.y + 24.0, 3.4, 0.0, dmg, 11)
+                    if a.hard > 3 { a.theirs.push(shot(f.x + r.spread(50.0), f.y + 30.0, 0.0, 1.2, dmg * 2, 12)) }
+                }
+                if c == 400 { for q in 0i32..(2 + a.hard / 4) { a.spawn(5, 80.0 + q.to_f32() * 90.0, -20.0, 0.0, 2.0, mut r) } }
+            }
+        }
+        // ramming; ground turrets are out of reach
+        if armed && f.k != 7 && a.phase != A_INTRO {
+            let dx = (f.x - a.x).abs()
+            let dy = (f.y - a.y).abs()
+            let ry = if f.k >= 8 { 34.0 } else { f.r }
+            if dx < f.r + 8.0 && dy < ry + 9.0 && a.safe == 0 {
+                a.hurt(18, mut snd, mut r)
+                a.safe = imax(a.safe, 24)
+                f.hp -= 40
+                f.flash = 6
+            }
+        }
+        if f.hp <= 0 {
+            let big = f.k >= 8
+            a.kills += 1
+            let pay: i32 = match f.k { 2 => 6, 3 => 14, 4 => 35, 5 => 8, 6 => 50, 7 => 25, _ => 400 }
+            a.cash += pay
+            if big {
+                for _ in 0..14 { a.boom(f.x + r.spread(64.0), f.y + r.spread(34.0), 4.0, mut r) }
+                a.shake = 40
+                a.phase = A_WON
+                a.t = 0
+                a.theirs.clear()
+                a.safe = 400
+                for o in mut a.foes { o.hp = 0 }
+                snd.push(SFX_BIGBOOM)
+            } else {
+                a.boom(f.x, f.y, f.r / 7.0, mut r)
+                snd.push(SFX_BOOM)
+                let roll = r.below(100)
+                if f.k == 4 || f.k == 6 {
+                    a.drops.push(Drop { x: f.x, y: f.y, k: if roll < 40 { S_POWER } else if roll < 65 { S_REPAIR } else { S_CASH }, t: 0 })
+                } else if roll < 16 { a.drops.push(Drop { x: f.x, y: f.y, k: S_CASH, t: 0 }) } else if roll < 19 { a.drops.push(Drop { x: f.x, y: f.y, k: S_REPAIR, t: 0 }) } else if roll < 23 { a.drops.push(Drop { x: f.x, y: f.y, k: S_POWER, t: 0 }) }
+            }
+            let _ = try a.foes.swap_remove(n)
+        } else if f.y > 400.0 || f.y < -260.0 || f.x < -240.0 || f.x > 690.0 {
+            let _ = try a.foes.swap_remove(n)
+        } else {
+            a.foes[n] = f
+            n += 1
+        }
+    }
+}
+
+fn Air.move_shots(mut a: Air, mut r: Rng, mut snd: Vec<i32>) {
+    for n in 0..a.mine.len() {
+        let s = a.mine[n]
+        s.t += 1
+        if s.k == 3 { s.vy -= 0.35 }
+        if s.k == 6 {
+            let k = a.nearest(s.x, s.y)
+            if k >= 0 {
+                let f = a.foes[ix(k)]
+                let dx = f.x - s.x
+                let dy = f.y - s.y
+                let d = (dx * dx + dy * dy).sqrt().max(1.0)
+                s.vx = s.vx * 0.88 + dx / d * 0.95
+                s.vy = s.vy * 0.88 + dy / d * 0.95
+            } else { s.vy -= 0.2 }
+        }
+        s.x += s.vx
+        s.y += s.vy
+        let w: f32 = if s.k == 4 { 8.0 + s.t.to_f32() * 0.9 } else if s.k == 7 { 7.0 } else { 3.0 }
+        for f in mut a.foes {
+            if !s.dead && f.hp > 0 {
+                let ry = if f.k >= 8 { 36.0 } else { f.r + 3.0 }
+                if (f.x - s.x).abs() < f.r + w && (f.y - s.y).abs() < ry + 4.0 {
+                    f.hp -= s.dmg
+                    f.flash = 3
+                    // lances and waves pierce small craft but lose bite
+                    if (s.k == 2 || s.k == 4) && f.k < 8 { s.dmg = s.dmg * 2 / 3 } else { s.dead = true }
+                    if s.dmg < 4 { s.dead = true }
+                }
+            }
+        }
+        if s.dead {
+            if s.k == 3 || s.k == 6 { a.boom(s.x, s.y, 1.0, mut r) } else if a.sparks.len() < 400 {
+                a.sparks.push(Spark { x: s.x, y: s.y, vx: r.spread(1.5), vy: 1.0, life: 8, max: 8, k: 1, size: 5.0 })
+            }
+        }
+        if s.y < -20.0 || s.x < -20.0 || s.x > 470.0 || s.y > 380.0 || s.t > 200 { s.dead = true }
+        a.mine[n] = s
+    }
+    a.mine.retain { s => !s.dead }
+    for n in 0..a.theirs.len() {
+        // a bomb-like clear can happen inside hurt(), so look again each time
+        if n >= a.theirs.len() { break }
+        let s = a.theirs[n]
+        s.t += 1
+        if s.k == 12 {
+            if s.t < 110 {
+                let dx = a.x - s.x
+                let dy = a.y - s.y
+                let d = (dx * dx + dy * dy).sqrt().max(1.0)
+                s.vx = s.vx * 0.96 + dx / d * 0.12
+                s.vy = s.vy * 0.96 + dy / d * 0.12
+            }
+            if s.t % 4 == 0 && a.sparks.len() < 300 { a.sparks.push(Spark { x: s.x, y: s.y, vx: 0.0, vy: 0.0, life: 16, max: 16, k: 5, size: 3.0 }) }
+        }
+        s.x += s.vx
+        s.y += s.vy
+        if (s.x - a.x).abs() < 6.0 && (s.y - a.y).abs() < 8.0 && a.safe == 0 && a.phase < A_WON && a.phase != A_INTRO {
+            s.dead = true
+            a.hurt(s.dmg, mut snd, mut r)
+        }
+        if s.y < -30.0 || s.y > 380.0 || s.x < -30.0 || s.x > 478.0 || s.t > 500 { s.dead = true }
+        a.theirs[n] = s
+    }
+    a.theirs.retain { s => !s.dead }
+}
+
+fn Air.move_rest(mut a: Air, mut r: Rng, mut snd: Vec<i32>) {
+    for s in mut a.sparks {
+        s.life -= 1
+        s.x += s.vx
+        s.y += s.vy
+        s.vx *= 0.95
+        s.vy *= 0.95
+    }
+    a.sparks.retain { s => s.life > 0 }
+    let n: u64 = 0
+    while n < a.drops.len() {
+        let d = a.drops[n]
+        d.t += 1
+        d.y += 1.1
+        d.x += (d.t.to_f32() * 0.07).sin() * 0.6
+        let dx = a.x - d.x
+        let dy = a.y - d.y
+        let q = (dx * dx + dy * dy).sqrt()
+        if q < 60.0 && a.phase < A_LOST {
+            d.x += dx / q.max(1.0) * 2.4
+            d.y += dy / q.max(1.0) * 2.4
+        }
+        if q < 18.0 && a.phase < A_LOST {
+            if d.k == S_CASH {
+                a.cash += 30 + r.below(30)
+                snd.push(SFX_CASH)
+            }
+            if d.k == S_POWER {
+                a.boost = imin(a.boost + 1, 3)
+                snd.push(SFX_POWER)
+            }
+            if d.k == S_REPAIR {
+                a.hull = imin(a.hull + 25, a.maxhull)
+                a.shield = a.maxshield
+                snd.push(SFX_POWER)
+            }
+            let _ = try a.drops.swap_remove(n)
+        } else if d.y > 380.0 {
+            let _ = try a.drops.swap_remove(n)
+        } else {
+            a.drops[n] = d
+            n += 1
+        }
+    }
+}
+
+fn Air.scenery(a: Air, mut c: Canvas, scroll: i32) {
+    if a.bg.len() == 0 { return }
+    let off = (BGH - scroll % BGH) % BGH
+    let co = (BGH - (scroll * 9 / 4) % BGH) % BGH
+    for y in 0..H {
+        let by = ((y + off) % BGH) * FW
+        let cy = ((y + co) % BGH) * FW
+        let o = y * W
+        for x in 0..FW {
+            let p = a.bg[ix(by + x)]
+            let w = a.cloud[ix(cy + x)].to_i32()
+            c.px[ix(o + x)] = if w > 0 { mix(p, 0xdfe8f0, w) } else { p }
+        }
+    }
+}
+
+pub fn Air.draw(a: Air, art: Art, mut c: Canvas, i: Input, ticks: i32) {
+    let sh: i32 = if a.shake > 0 { (a.shake % 4 - 2) * imin(a.shake, 12) / 6 } else { 0 }
+    a.scenery(mut c, ticks)
+    c.clip(0, 0, FW, H)
+    let px = a.x.to_i32() + sh
+    let py = a.y.to_i32()
+    for f in a.foes {
+        if f.k == 7 {
+            let fx = f.x.to_i32() + sh
+            let fy = f.y.to_i32()
+            c.blit_c(art.ships[ix(S_TURRET)], fx, fy, 0xffffff, f.flash * 50)
+            let an = (a.y - f.y).atan2(a.x - f.x)
+            for k in 0i32..3 { c.line(fx + k - 1, fy, fx + k - 1 + (an.cos() * 13.0).to_i32(), fy + (an.sin() * 13.0).to_i32(), 0x24281e) }
+        } else {
+            let s = art.ships[ix(f.k)]
+            c.shadow(s, f.x.to_i32() - s.w / 2 + 14, f.y.to_i32() - s.h / 2 + 22, 0, 80)
+        }
+    }
+    let banked = a.tilt.abs() > 1.6
+    let hull = if banked { S_BANK } else { S_PLAYER }
+    if a.phase != A_LOST { c.shadow(art.ships[ix(hull)], px - 17 + 14, py - 18 + 22, 0, 80) }
+    for f in a.foes {
+        if f.k != 7 {
+            c.blit_c(art.ships[ix(f.k)], f.x.to_i32() + sh, f.y.to_i32(), 0xffffff, f.flash * 60)
+            if f.k >= 8 && f.hp * 3 < f.max && ticks % 6 < 3 { c.glow(f.x.to_i32() + 30, f.y.to_i32() - 8, 14, 0xff5010) }
+        }
+    }
+    for d in a.drops {
+        c.glow(d.x.to_i32(), d.y.to_i32(), 14 + d.t / 6 % 4, 0x504018)
+        c.blit_c(art.ships[ix(d.k)], d.x.to_i32(), d.y.to_i32(), 0, 0)
+    }
+    for s in a.mine {
+        let x = s.x.to_i32() + sh
+        let y = s.y.to_i32()
+        if s.k == 0 {
+            c.rect(x - 1, y - 6, 3, 11, 0x40b0ff)
+            c.rect(x, y - 6, 1, 11, 0xf0ffff)
+        }
+        if s.k == 1 {
+            c.rect(x - 1, y - 3, 2, 6, 0xffc040)
+            c.dot(x, y - 3, 0xffffff)
+        }
+        if s.k == 2 {
+            c.rect(x - 2, y - 14, 5, 26, 0x9030ff)
+            c.rect(x - 1, y - 14, 3, 26, 0xd0a0ff)
+            c.rect(x, y - 14, 1, 26, 0xffffff)
+        }
+        if s.k == 3 {
+            c.blit_c(art.ships[ix(S_ROCKET)], x, y, 0, 0)
+            c.glow(x, y + 9, 7, 0xff8020)
+        }
+        if s.k == 4 {
+            let w = 8 + s.t
+            for q in 0 - w..w + 1 {
+                let yy = y + q * q / (w + 6)
+                c.dot_add(x + q, yy, 0x30ff80)
+                c.dot_add(x + q, yy + 1, 0x60ffb0)
+                c.dot_add(x + q, yy + 2, 0x208050)
+            }
+        }
+        if s.k == 6 {
+            c.glow(x, y, 6, 0xff9030)
+            c.rect(x - 1, y - 2, 2, 5, 0xffffff)
+        }
+        if s.k == 7 {
+            c.glow(x, y, 11, 0x20a0ff)
+            c.disc(x, y, 3, 3, 0xe0ffff)
+        }
+    }
+    if a.phase != A_LOST {
+        if a.phase != A_BOSS || ticks % 2 == 0 || a.safe == 0 {
+            let fl = 8 + ticks % 3 * 2
+            c.glow(px - 6, py + 17, fl, 0x3070ff)
+            c.glow(px + 6, py + 17, fl, 0x3070ff)
+        }
+        c.blit_c(art.ships[ix(hull)], px, py, 0xff4020, if a.shield <= 0.0 && a.since < 10 { 140 } else { 0 })
+        if a.ship.pod > 0 {
+            c.blit_c(art.ships[ix(S_POD)], px - 24, py + 4, 0, 0)
+            c.blit_c(art.ships[ix(S_POD)], px + 24, py + 4, 0, 0)
+        }
+        if a.flash > 0 {
+            c.ring(px, py, 21, 0x60c0ff)
+            c.ring(px, py, 22, 0x2060c0)
+        }
+    }
+    for s in a.sparks {
+        let x = s.x.to_i32() + sh
+        let y = s.y.to_i32()
+        let u = s.life * 256 / s.max
+        if s.k == 9 { c.glow(x, y, (s.size * (0.5 + u.to_f32() / 512.0)).to_i32(), shade(0xffc070, u)) } else if s.k == 10 {
+            c.rect_mix(0, 0, FW, H, 0xffffff, u / 2)
+            c.ring(x, y, ((256 - u).to_f32() * 1.4).to_i32(), 0xffffff)
+        } else if s.k == 5 { c.disc_mix(x, y, 3, 3, 0xb0b0b0, u / 3) } else {
+            let r = (s.size * (0.4 + u.to_f32() / 420.0)).to_i32()
+            if u > 110 { c.glow(x, y, r + 2, if s.k == 0 { 0xff7018 } else { 0xffb030 }) } else { c.disc_mix(x, y, r, r, 0x302824, u) }
+        }
+    }
+    for s in a.theirs {
+        let x = s.x.to_i32() + sh
+        let y = s.y.to_i32()
+        if s.k == 10 {
+            c.glow(x, y, 8, 0xff2060)
+            c.disc(x, y, 3, 3, 0xff70a0)
+            c.disc(x, y, 1, 1, 0xffffff)
+        }
+        if s.k == 11 {
+            c.line(x, y, x - (s.vx * 2.6).to_i32(), y - (s.vy * 2.6).to_i32(), 0xff9020)
+            c.line(x + 1, y, x + 1 - (s.vx * 2.6).to_i32(), y - (s.vy * 2.6).to_i32(), 0xffe090)
+            c.disc(x, y, 2, 2, 0xffffe0)
+        }
+        if s.k == 12 {
+            c.glow(x, y, 9, 0xff6010)
+            c.disc(x, y, 3, 4, 0xe0e0e0)
+            c.disc(x, y, 2, 2, 0xff3010)
+        }
+    }
+    if a.phase == A_BOSS {
+        for f in a.foes {
+            if f.k >= 8 {
+                c.text_c(FW / 2, 5, if f.k == 9 { "SIEGE PLATFORM" } else { "ASSAULT CARRIER" }, 0xffc0a0)
+                c.bar(84, 15, 280, 7, f.hp, f.max, 0xd03828)
+            }
+        }
+        if a.t < 130 && a.t / 12 % 2 == 0 { c.big_c(FW / 2, 150, "WARNING", 4, 0xffe070, 0xd02010) }
+    }
+    if a.phase == A_INTRO {
+        c.big_c(FW / 2, 120, "GOOD HUNTING", 3, 0xe0f0ff, 0x4070b0)
+        c.text_c(FW / 2, 160, "Arrows/WASD or hold mouse: fly and fire   Space: fire   B: bomb", 0xffffff)
+    }
+    if a.phase == A_WON { c.big_c(FW / 2, 130, "AIRSPACE CLEAR", 3, 0xf0ffd0, 0x50a030) }
+    if a.phase == A_LOST { c.big_c(FW / 2, 130, "GOING DOWN", 4, 0xffd0a0, 0xc02010) }
+    if a.paused {
+        c.rect_mix(0, 0, FW, H, 0, 130)
+        c.big_c(FW / 2, 150, "PAUSED", 4, 0xffffff, 0x708090)
+        c.text_c(FW / 2, 190, "P or Esc to resume", 0xffffff)
+    }
+    c.unclip()
+    a.cockpit(mut c)
+}
+fn Air.cockpit(a: Air, mut c: Canvas) {
+    c.panel(FW, 0, W - FW, H)
+    let x = FW + 14
+    c.text_c(FW + 96, 10, "GUNSHIP ALBATROSS", 0xffd890)
+    c.rect(x, 21, 164, 1, 0x53687a)
+    c.text(x, 30, "SHIELD", 0x80c8ff)
+    c.bar(x, 40, 164, 10, a.shield.to_i32(), a.maxshield.to_i32(), 0x3890e8)
+    c.text(x, 58, "HULL", 0xffa080)
+    c.text_r(x + 164, 58, "${a.hull}/${a.maxhull}", 0xffa080)
+    c.bar(x, 68, 164, 10, a.hull, a.maxhull, if a.hull * 3 < a.maxhull { 0xe03020 } else { 0xd08030 })
+    c.text(x, 86, "GENERATOR", 0xb0ff90)
+    c.bar(x, 96, 164, 10, a.power.to_i32(), 100, 0x58c040)
+    c.panel(x - 4, 118, 172, 62)
+    c.text(x + 4, 126, "FRONT GUN", 0x8fa3b8)
+    c.text(x + 4, 137, GUN_NAMES[ix(a.ship.gun)], 0xffffff)
+    for k in 0i32..7 { c.rect(x + 4 + k * 14, 149, 12, 5, if k < a.gun_level() { if k < a.ship.gun_lv { 0xffb030 } else { 0xff60ff } } else { 0x202830 }) }
+    c.text(x + 4, 163, POD_NAMES[ix(a.ship.pod)], 0xc0d0e0)
+    c.text(x, 194, "BOMBS", 0x8fa3b8)
+    for k in 0..a.bombs { c.disc(x + 48 + k * 14, 197, 4, 5, 0xe04838) }
+    c.text(x, 214, "SALVAGE", 0x8fa3b8)
+    c.text_r(x + 164, 214, "$$${a.cash}", 0xffe070)
+    c.text(x, 230, "KILLS", 0x8fa3b8)
+    c.text_r(x + 164, 230, "${a.kills}", 0xffffff)
+    c.text(x, 252, "DISTANCE TO TARGET", 0x8fa3b8)
+    c.bar(x, 263, 164, 7, if a.phase == A_WAVES { a.t } else if a.phase == A_INTRO { 0 } else { a.len }, a.len, 0xc0c0c0)
+    c.text(x, 288, "Space / hold mouse  fire", 0x6f8294)
+    c.text(x, 299, "B / right click     bomb", 0x6f8294)
+    c.text(x, 310, "Shift               slow", 0x6f8294)
+    c.text(x, 321, "P                  pause", 0x6f8294)
+    c.text(x, 332, "M                  music", 0x6f8294)
+}

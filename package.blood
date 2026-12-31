@@ -1,0 +1,9 @@
+Package {
+    name: "iron"
+    version: "1.0.0"
+    entry: "iron.main"
+    ffi: Ffi {
+        symbols: ["plat_*"]
+        common: Link { c_sources: ["plat/headless.c"] }
+    }
+}
